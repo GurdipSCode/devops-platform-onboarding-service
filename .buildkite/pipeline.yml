@@ -4,66 +4,75 @@ env:
 
 steps:
 
-  # =====================================================
-  # PowerShell validation
-  # =====================================================
+  # =======================================================
+  # Quality gates
+  # =======================================================
 
   - label: ":powershell: Validate PowerShell syntax"
     key: "syntax"
+
     agents:
       queue: "windows"
+
     command: |
       pwsh -NoProfile -NonInteractive -File scripts/ci/validate-syntax.ps1
 
-  - label: ":powershell: PSScriptAnalyzer"
+  - label: ":mag: PSScriptAnalyzer"
     key: "analyzer"
+
     agents:
       queue: "windows"
+
     command: |
       pwsh -NoProfile -NonInteractive -File scripts/ci/analyze.ps1
 
-  # =====================================================
-  # Unit tests
-  # =====================================================
+    artifact_paths:
+      - "reports/psscriptanalyzer/*.json"
 
   - label: ":test_tube: Pester tests"
     key: "pester"
+
     agents:
       queue: "windows"
+
     command: |
-      pwsh -NoProfile -NonInteractive -File scripts/ci/test.ps1
+      pwsh -NoProfile -NonInteractive -File scripts/ci/test.ps1 -MinimumCoverage 80
+
     artifact_paths:
       - "reports/pester/*.xml"
+      - "reports/pester/*.json"
 
-  # =====================================================
+  # =======================================================
   # Security scanning
-  # =====================================================
+  # =======================================================
 
   - label: ":shield: Semgrep"
     key: "semgrep"
+
     agents:
       queue: "linux"
+
     command: |
       semgrep scan --config auto --error .
 
   - label: ":shield: Trivy"
     key: "trivy"
+
     agents:
       queue: "linux"
+
     command: |
-      trivy fs \
-        --scanners vuln,secret,misconfig \
-        --severity HIGH,CRITICAL \
-        --exit-code 1 \
-        .
+      trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --exit-code 1 .
 
-  # =====================================================
-  # Onboarding parameters
-  # =====================================================
+  # =======================================================
+  # Onboarding input
+  # =======================================================
 
-  - block: ":gear: Configure service onboarding"
+  - block: ":clipboard: Configure service onboarding"
     key: "onboarding-input"
-    branches: "main"
+
+    if: build.branch == "main" && build.pull_request.id == null
+
     depends_on:
       - "syntax"
       - "analyzer"
@@ -76,55 +85,65 @@ steps:
       - select: "Provider"
         key: "provider"
         required: true
+
         options:
           - label: "Octopus Deploy"
             value: "octopus"
+
           - label: "NetBox"
             value: "netbox"
+
           - label: "Netlify"
             value: "netlify"
+
           - label: "GitHub"
             value: "github"
+
           - label: "HashiCorp Vault"
             value: "vault"
+
           - label: "Microsoft Azure"
             value: "azure"
+
           - label: "Mondoo"
             value: "mondoo"
 
       - select: "Environment"
         key: "environment"
         required: true
+        default: "dev"
+
         options:
           - label: "Development"
             value: "dev"
+
           - label: "Production"
             value: "prd"
 
       - text: "Deployment repository"
         key: "repository"
         required: true
-        hint: "Git SSH URL of the OpenTofu deployment repository"
+        hint: "git@github.com:GurdipSCode/terraform-deploy-octopus.git"
 
-      - text: "Configuration file"
+      - text: "Environment configuration path"
         key: "configuration-path"
         required: true
-        hint: "Path to the environment configuration JSON"
+        hint: "environments/octopus/dev.json"
 
       - text: "Lynx team name"
         key: "team-name"
-        default: "DevOps"
         required: true
+        default: "DevOps"
 
       - text: "Lynx team slug"
         key: "team-slug"
-        default: "devops"
         required: true
+        default: "devops"
 
       - text: "Buildkite organisation"
         key: "buildkite-organisation"
-        default: "gurdipdevops"
         required: true
+        default: "gurdipdevops"
 
       - text: "Buildkite cluster ID"
         key: "cluster-id"
@@ -136,46 +155,64 @@ steps:
 
       - text: "Buildkite queue"
         key: "queue"
-        default: "windows"
         required: true
+        default: "windows"
 
-  # =====================================================
+  # =======================================================
   # Onboarding dry run
-  # =====================================================
+  # =======================================================
 
-  - label: ":mag: Onboarding dry run"
+  - label: ":terraform: Onboarding dry run"
     key: "onboarding-plan"
-    branches: "main"
-    depends_on: "onboarding-input"
+
+    if: build.branch == "main" && build.pull_request.id == null
+
+    depends_on:
+      - "onboarding-input"
 
     agents:
       queue: "windows"
 
     secrets:
-      VAULT_APPROLE_ROLE_ID: "devops_terraform_services_onboarding_roleid"
-      VAULT_APPROLE_SECRET_ID: "devops_terraform_services_onboarding_secretid"
+      VAULT_APPROLE_ROLE_ID: devops_terraform_services_onboarding_roleid
+      VAULT_APPROLE_SECRET_ID: devops_terraform_services_onboarding_secretid
 
     command: |
-      pwsh -NoProfile -NonInteractive -File scripts/ci/invoke-onboarding.ps1 -DryRun
+      pwsh -NoProfile -NonInteractive -File scripts/ci/checkout-configuration.ps1 -RecordCommit
 
-  # =====================================================
+      if ($LASTEXITCODE -ne 0) {
+          exit $LASTEXITCODE
+      }
+
+      pwsh -NoProfile -NonInteractive -File scripts/ci/invoke-onboarding.ps1 -ConfigurationRoot ".runtime/environment-config" -DryRun
+
+      exit $LASTEXITCODE
+
+  # =======================================================
   # Manual approval
-  # =====================================================
+  # =======================================================
 
   - block: ":lock: Approve service onboarding"
     key: "onboarding-approval"
-    branches: "main"
-    depends_on: "onboarding-plan"
-    prompt: "Review the onboarding dry run before provisioning Vault, Lynx and Buildkite resources."
 
-  # =====================================================
-  # Execute onboarding
-  # =====================================================
+    if: build.branch == "main" && build.pull_request.id == null
 
-  - label: ":rocket: Provision OpenTofu service"
+    depends_on:
+      - "onboarding-plan"
+
+    prompt: "Review the onboarding dry run before provisioning infrastructure."
+
+  # =======================================================
+  # Onboarding apply
+  # =======================================================
+
+  - label: ":rocket: Apply service onboarding"
     key: "onboarding-apply"
-    branches: "main"
-    depends_on: "onboarding-approval"
+
+    if: build.branch == "main" && build.pull_request.id == null
+
+    depends_on:
+      - "onboarding-approval"
 
     agents:
       queue: "windows"
@@ -184,8 +221,16 @@ steps:
     concurrency_group: "platform-onboarding-service"
 
     secrets:
-      VAULT_APPROLE_ROLE_ID: "devops_terraform_services_onboarding_roleid"
-      VAULT_APPROLE_SECRET_ID: "devops_terraform_services_onboarding_secretid"
+      VAULT_APPROLE_ROLE_ID: devops_terraform_services_onboarding_roleid
+      VAULT_APPROLE_SECRET_ID: devops_terraform_services_onboarding_secretid
 
     command: |
-      pwsh -NoProfile -NonInteractive -File scripts/ci/invoke-onboarding.ps1 -Apply
+      pwsh -NoProfile -NonInteractive -File scripts/ci/checkout-configuration.ps1 -UseRecordedCommit
+
+      if ($LASTEXITCODE -ne 0) {
+          exit $LASTEXITCODE
+      }
+
+      pwsh -NoProfile -NonInteractive -File scripts/ci/invoke-onboarding.ps1 -ConfigurationRoot ".runtime/environment-config" -Apply
+
+      exit $LASTEXITCODE
