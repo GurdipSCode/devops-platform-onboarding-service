@@ -1,285 +1,641 @@
 #requires -Version 7.2
 
-$ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$script:VaultToken = $null
+# =========================================================
+# Namespace validation
+# =========================================================
 
-function Invoke-Api(
-    $Method,
-    $Uri,
-    $Headers,
-    $Body = $null,
-    [switch]$Allow404
-) {
+function Assert-VaultNamespace {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [psobject]$Session,
+
+        [Parameter(Mandatory)]
+        [string]$Namespace
+    )
+
+    $Namespace = $Namespace.Trim('/')
+
+    if (
+        $Namespace -notmatch
+        '^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$'
+    ) {
+        throw 'Invalid Vault namespace format.'
+    }
+
+    $authNamespace = $Session.Namespace.Trim('/')
+
+    if (
+        $Namespace -cne $authNamespace -and
+        -not $Namespace.StartsWith(
+            "$authNamespace/",
+            [StringComparison]::Ordinal
+        )
+    ) {
+        throw (
+            "Namespace $Namespace is outside the " +
+            'authenticated namespace.'
+        )
+    }
+}
+
+# =========================================================
+# HTTPS URL validation
+# =========================================================
+
+function Assert-HttpsUri {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Uri
+    )
+
+    $parsedUri = $null
+
+    if (
+        -not [Uri]::TryCreate(
+            $Uri,
+            [UriKind]::Absolute,
+            [ref]$parsedUri
+        ) -or
+        $parsedUri.Scheme -ne 'https' -or
+        -not $parsedUri.Host -or
+        $parsedUri.UserInfo -or
+        $parsedUri.Fragment
+    ) {
+        throw 'A valid HTTPS URI is required.'
+    }
+}
+
+# =========================================================
+# Service naming conventions
+# =========================================================
+
+function Get-ServiceNaming {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [ValidatePattern('^[a-z0-9][a-z0-9-]*$')]
+        [string]$Provider,
+
+        [Parameter(Mandatory)]
+        [ValidateSet('dev', 'prd')]
+        [string]$Environment,
+
+        [string]$ParentNamespace = 'DevOps/opentofu-services'
+    )
+
+    $ParentNamespace = $ParentNamespace.Trim('/')
+
+    $prefix = (
+        "devops_terraform_services_${Provider}_${Environment}"
+    ).ToLowerInvariant().Replace('-', '_')
+
+    return [pscustomobject]@{
+        Provider           = $Provider
+        Environment        = $Environment
+
+        Namespace          = "$ParentNamespace/$Provider/$Environment"
+
+        MountPath          = 'kv'
+        ConfigurationPath  = 'config'
+        BackendPath        = 'backend'
+        ProviderSecretPath = "providers/$Provider"
+
+        DeploymentPolicy   = 'opentofu-deployment'
+        ConfigurationPolicy = 'configuration-sync'
+
+        DeploymentRole     = 'buildkite-deployment'
+        ConfigurationRole  = 'configuration-sync'
+
+        PipelineName       = "terraform-deploy-$Provider-$Environment"
+        PipelineSlug       = "terraform-deploy-$Provider-$Environment"
+
+        RoleIdKey          = "${prefix}_roleid"
+        SecretIdKey        = "${prefix}_secretid"
+
+        ConfigRoleIdKey    = "${prefix}_config_roleid"
+        ConfigSecretIdKey  = "${prefix}_config_secretid"
+    }
+}
+
+# =========================================================
+# Generic REST API client
+# =========================================================
+
+function Invoke-PlatformApi {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateSet(
+            'GET',
+            'POST',
+            'PUT',
+            'PATCH',
+            'DELETE',
+            'LIST'
+        )]
+        [string]$Method,
+
+        [Parameter(Mandatory)]
+        [string]$Uri,
+
+        [hashtable]$Headers = @{},
+
+        $Body = $null,
+
+        [switch]$Allow404,
+
+        [ValidateRange(5, 120)]
+        [int]$TimeoutSec = 30
+    )
+
+    $ErrorActionPreference = 'Stop'
+
+    Assert-HttpsUri -Uri $Uri
+
+    $requestHeaders = @{}
+
+    foreach ($key in $Headers.Keys) {
+        $requestHeaders[$key] = $Headers[$key]
+    }
+
+    $requestHeaders['Accept'] = 'application/json'
+
     $arguments = @{
-        Method      = $Method
-        Uri         = $Uri
-        Headers     = $Headers
-        ErrorAction = 'Stop'
+        Uri                = $Uri
+        Method             = $Method
+        Headers            = $requestHeaders
+        TimeoutSec         = $TimeoutSec
+        MaximumRedirection = 0
+        ErrorAction        = 'Stop'
+    }
+
+    if ($Method -eq 'LIST') {
+        $arguments.Remove('Method')
+        $arguments.CustomMethod = 'LIST'
     }
 
     if ($null -ne $Body) {
+
         $arguments.ContentType = 'application/json'
-        $arguments.Body = ConvertTo-Json $Body -Depth 20 -Compress
+
+        $arguments.Body = ConvertTo-Json `
+            -InputObject $Body `
+            -Depth 30 `
+            -Compress
     }
 
     try {
+
         Invoke-RestMethod @arguments
+
     }
     catch {
-        if (
-            $Allow404 -and
-            $_.Exception.Response -and
-            [int]$_.Exception.Response.StatusCode -eq 404
-        ) {
+
+        $responseProperty = $_.Exception.PSObject.Properties[
+            'Response'
+        ]
+
+        $response = if ($responseProperty) {
+            $responseProperty.Value
+        }
+        else {
+            $null
+        }
+
+        $statusCode = if ($null -ne $response) {
+            [int]$response.StatusCode
+        }
+        else {
+            $null
+        }
+
+        if ($Allow404 -and $statusCode -eq 404) {
             return $null
         }
 
-        throw "API request failed: $Method $Uri ($($_.Exception.Message))"
+        $status = if ($null -ne $statusCode) {
+            $statusCode
+        }
+        else {
+            'Unknown'
+        }
+
+        $requestUri = [Uri]$Uri
+
+        # Do not include query parameters, headers,
+        # request bodies or response bodies in errors.
+
+        throw (
+            "API request failed: $Method " +
+            "$($requestUri.Host)$($requestUri.AbsolutePath) " +
+            "(HTTP $status)"
+        )
+    }
+    finally {
+
+        $requestHeaders.Clear()
+        $arguments.Clear()
     }
 }
 
-function Start-VaultSession {
+# =========================================================
+# Authenticated Vault API client
+# =========================================================
 
-    foreach ($name in @(
-        'VAULT_ADDR'
-        'VAULT_AUTH_NAMESPACE'
-        'VAULT_APPROLE_ROLE_ID'
-        'VAULT_APPROLE_SECRET_ID'
-    )) {
-        if (-not [Environment]::GetEnvironmentVariable($name)) {
-            throw "Missing $name"
-        }
+function Invoke-VaultApi {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [psobject]$Session,
+
+        [Parameter(Mandatory)]
+        [string]$Namespace,
+
+        [Parameter(Mandatory)]
+        [ValidateSet(
+            'GET',
+            'POST',
+            'PUT',
+            'PATCH',
+            'DELETE',
+            'LIST'
+        )]
+        [string]$Method,
+
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        $Body = $null,
+
+        [switch]$Allow404
+    )
+
+    Assert-VaultNamespace `
+        -Session $Session `
+        -Namespace $Namespace
+
+    if ([string]::IsNullOrWhiteSpace($Session.Token)) {
+        throw 'An authenticated Vault session is required.'
     }
 
-    $script:VaultAddr = $env:VAULT_ADDR.TrimEnd('/')
+    $Path = $Path.Trim('/')
 
-    if (-not $script:VaultAddr.StartsWith('https://')) {
-        throw 'VAULT_ADDR must use trusted HTTPS.'
+    if (
+        $Path -notmatch '^[a-zA-Z0-9_./-]+$' -or
+        $Path.Split('/') -contains '..' -or
+        $Path.Split('/') -contains '.'
+    ) {
+        throw 'Invalid Vault API path.'
     }
 
-    $login = Invoke-Api `
-        POST `
-        "$script:VaultAddr/v1/auth/approle/login" `
-        @{
-            'X-Vault-Namespace' = $env:VAULT_AUTH_NAMESPACE
-        } `
-        @{
-            role_id   = $env:VAULT_APPROLE_ROLE_ID
-            secret_id = $env:VAULT_APPROLE_SECRET_ID
-        }
+    $address = $Session.Address.TrimEnd('/')
 
-    $script:VaultToken = [string]$login.auth.client_token
+    $headers = @{
+        'X-Vault-Token'     = $Session.Token
+        'X-Vault-Namespace' = $Namespace.Trim('/')
+    }
 
-    if (-not $script:VaultToken) {
-        throw 'Vault returned no client token.'
+    try {
+
+        Invoke-PlatformApi `
+            -Method $Method `
+            -Uri "$address/v1/$Path" `
+            -Headers $headers `
+            -Body $Body `
+            -Allow404:$Allow404
+
+    }
+    finally {
+
+        $headers.Clear()
     }
 }
 
-function Vault(
-    $Method,
-    $Namespace,
-    $Path,
-    $Body = $null,
-    [switch]$Allow404
-) {
-    Invoke-Api `
-        $Method `
-        "$script:VaultAddr/v1/$Path" `
-        @{
-            'X-Vault-Token'     = $script:VaultToken
-            'X-Vault-Namespace' = $Namespace
-        } `
-        $Body `
+# =========================================================
+# Vault KV v2: Read secret
+# =========================================================
+
+function Get-VaultKvSecret {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [psobject]$Session,
+
+        [Parameter(Mandatory)]
+        [string]$Namespace,
+
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [string]$MountPath = 'kv',
+
+        [switch]$Allow404
+    )
+
+    $response = Invoke-VaultApi `
+        -Session $Session `
+        -Namespace $Namespace `
+        -Method GET `
+        -Path "$MountPath/data/$Path" `
         -Allow404:$Allow404
-}
 
-function Stop-VaultSession {
-
-    if ($script:VaultToken) {
-        try {
-            Vault `
-                POST `
-                $env:VAULT_AUTH_NAMESPACE `
-                'auth/token/revoke-self' `
-                @{} | Out-Null
-        }
-        catch {
-            Write-Warning 'Could not revoke onboarding token; its configured TTL applies.'
-        }
+    if ($null -eq $response) {
+        return $null
     }
 
-    $script:VaultToken = $null
+    $data = @{}
+
+    foreach ($property in $response.data.data.PSObject.Properties) {
+        $data[$property.Name] = $property.Value
+    }
+
+    return [pscustomobject]@{
+        Data         = $data
+        Version      = [int]$response.data.metadata.version
+        CreatedTime  = $response.data.metadata.created_time
+        DeletionTime = $response.data.metadata.deletion_time
+        Destroyed    = [bool]$response.data.metadata.destroyed
+    }
 }
 
-function Get-ServicePlan($ParentNamespace) {
+# =========================================================
+# Vault KV v2: Read metadata
+# =========================================================
 
-    $parent = $ParentNamespace.Trim('/')
+function Get-VaultKvMetadata {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [psobject]$Session,
 
-    $response = Vault `
-        GET `
-        $parent `
-        'sys/namespaces?list=true'
+        [Parameter(Mandatory)]
+        [string]$Namespace,
 
-    $result = @()
-    $seen = @()
+        [Parameter(Mandatory)]
+        [string]$Path,
 
-    foreach ($child in $response.data.keys) {
+        [string]$MountPath = 'kv',
 
-        $childName = ([string]$child).Trim('/')
+        [switch]$Allow404
+    )
 
-        if (
-            $childName -notmatch
-            '^devops-opentofu-services-([a-z0-9][a-z0-9-]*)$'
-        ) {
-            continue
+    $response = Invoke-VaultApi `
+        -Session $Session `
+        -Namespace $Namespace `
+        -Method GET `
+        -Path "$MountPath/metadata/$Path" `
+        -Allow404:$Allow404
+
+    if ($null -eq $response) {
+        return $null
+    }
+
+    return $response.data
+}
+
+# =========================================================
+# Vault KV v2: Create or update with CAS
+# =========================================================
+
+function Set-VaultKvSecret {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)]
+        [psobject]$Session,
+
+        [Parameter(Mandatory)]
+        [string]$Namespace,
+
+        [Parameter(Mandatory)]
+        [string]$Path,
+
+        [Parameter(Mandatory)]
+        [hashtable]$Data,
+
+        [Parameter(Mandatory)]
+        [ValidateRange(0, 2147483647)]
+        [int]$Cas,
+
+        [string]$MountPath = 'kv'
+    )
+
+    if ($Data.Count -eq 0) {
+        throw 'Vault secret data cannot be empty.'
+    }
+
+    Assert-VaultNamespace `
+        -Session $Session `
+        -Namespace $Namespace
+
+    $operation = if ($Cas -eq 0) {
+        'Create new Vault KV secret'
+    }
+    else {
+        "Update Vault KV secret at expected version $Cas"
+    }
+
+    if (-not $PSCmdlet.ShouldProcess(
+        "$Namespace/$MountPath/$Path",
+        $operation
+    )) {
+        return
+    }
+
+    $payload = @{
+        options = @{
+            cas = $Cas
         }
 
-        $service = $Matches[1]
+        data = $Data
+    }
 
-        if ($Provider -and $service -ne $Provider) {
-            continue
-        }
+    try {
 
-        $serviceNs = "$parent/$childName"
+        $response = Invoke-VaultApi `
+            -Session $Session `
+            -Namespace $Namespace `
+            -Method POST `
+            -Path "$MountPath/data/$Path" `
+            -Body $payload
 
-        $children = Vault `
-            GET `
-            $serviceNs `
-            'sys/namespaces?list=true'
-
-        $envNames = @(
-            $children.data.keys | ForEach-Object {
-                ([string]$_).Trim('/')
-            }
+        Write-Verbose (
+            "Vault KV secret written: $Namespace/$MountPath/$Path"
         )
 
-        foreach ($environment in 'dev', 'prd') {
-
-            if ($environment -notin $envNames) {
-                throw "Missing environment namespace $serviceNs/$environment"
-            }
-
-            $ns = "$serviceNs/$environment"
-
-            # Validate KV v2 secrets engine.
-
-            $mounts = Vault GET $ns 'sys/mounts'
-
-            $mountData = $mounts
-
-            if ($mounts.PSObject.Properties['data']) {
-                $mountData = $mounts.data
-            }
-
-            $kv = $mountData.PSObject.Properties['kv/']
-
-            if (
-                -not $kv -or
-                $kv.Value.type -ne 'kv' -or
-                $kv.Value.options.version -ne '2'
-            ) {
-                throw "KV v2 at kv required in $ns"
-            }
-
-            # Validate AppRole authentication method.
-
-            $auth = Vault GET $ns 'sys/auth'
-
-            $authData = $auth
-
-            if ($auth.PSObject.Properties['data']) {
-                $authData = $auth.data
-            }
-
-            $approle = $authData.PSObject.Properties['approle/']
-
-            if (
-                -not $approle -or
-                $approle.Value.type -ne 'approle'
-            ) {
-                throw "AppRole at approle required in $ns"
-            }
-
-            # Generate a Buildkite secret suffix.
-
-            $suffix = (
-                $service + '_' + $environment
-            ).ToUpperInvariant().Replace('-', '_')
-
-            if ($suffix -in $seen) {
-                throw "Buildkite secret key collision for $suffix"
-            }
-
-            $seen += $suffix
-
-            $result += [pscustomobject]@{
-                Service      = $service
-                Environment  = $environment
-                Namespace    = $ns
-                Suffix       = $suffix
-                PipelineSlug = "devops-terraform-services-$service"
-            }
+        return [pscustomobject]@{
+            Namespace = $Namespace
+            MountPath = $MountPath
+            Path      = $Path
+            Version   = [int]$response.data.version
         }
-    }
 
-    if (-not $result.Count) {
-        throw "No matching service namespaces under $parent"
     }
+    finally {
 
-    foreach ($item in $result) {
-        $item
+        $payload.Clear()
     }
 }
 
-function Get-Kv($Namespace, $Path) {
+# =========================================================
+# Vault KV v2: Create only
+# =========================================================
 
-    Vault `
-        GET `
-        $Namespace `
-        "kv/data/$Path" `
-        -Allow404
-}
+function New-VaultKvSecret {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)]
+        [psobject]$Session,
 
-function Write-NewKv($Namespace, $Path, $Data) {
+        [Parameter(Mandatory)]
+        [string]$Namespace,
 
-    Vault `
-        POST `
-        $Namespace `
-        "kv/data/$Path" `
-        @{
-            options = @{
-                cas = 0
-            }
-            data = $Data
-        } | Out-Null
-}
+        [Parameter(Mandatory)]
+        [string]$Path,
 
-function Require-KvFields($Secret, $Fields, $Location) {
+        [Parameter(Mandatory)]
+        [hashtable]$Data,
 
-    if (-not $Secret) {
-        throw "Missing secret $Location"
+        [string]$MountPath = 'kv'
+    )
+
+    if ($PSCmdlet.ShouldProcess(
+        "$Namespace/$MountPath/$Path",
+        'Create Vault secret without overwriting'
+    )) {
+
+        Set-VaultKvSecret `
+            -Session $Session `
+            -Namespace $Namespace `
+            -Path $Path `
+            -MountPath $MountPath `
+            -Data $Data `
+            -Cas 0 `
+            -Confirm:$false
     }
+}
 
-    foreach ($name in $Fields) {
+# =========================================================
+# Validate required secret fields
+# =========================================================
 
-        $property = $Secret.data.data.PSObject.Properties[$name]
+function Assert-VaultKvFields {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable]$Data,
+
+        [Parameter(Mandatory)]
+        [string[]]$RequiredFields
+    )
+
+    foreach ($field in $RequiredFields) {
+
+        if (-not $Data.ContainsKey($field)) {
+            throw "Required Vault secret field missing: $field"
+        }
 
         if (
-            -not $property -or
-            [string]::IsNullOrWhiteSpace([string]$property.Value)
+            [string]::IsNullOrWhiteSpace(
+                [string]$Data[$field]
+            )
         ) {
-            throw "Missing field $name in $Location"
+            throw "Required Vault secret field is empty: $field"
         }
     }
 }
 
-function New-Password {
+# =========================================================
+# Secure random password generation
+# =========================================================
 
-    $bytes = [byte[]]::new(36)
+function New-SecurePassword {
+    [CmdletBinding()]
+    param(
+        [ValidateRange(32, 128)]
+        [int]$ByteLength = 48
+    )
 
-    [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+    $bytes = [byte[]]::new($ByteLength)
 
-    [Convert]::ToBase64String($bytes)
+    try {
+
+        [System.Security.Cryptography.RandomNumberGenerator]::Fill(
+            $bytes
+        )
+
+        return [Convert]::ToBase64String($bytes).
+            TrimEnd('=').
+            Replace('+', '-').
+            Replace('/', '_')
+
+    }
+    finally {
+
+        [Array]::Clear(
+            $bytes,
+            0,
+            $bytes.Length
+        )
+    }
+}
+
+# =========================================================
+# Convert SecureString for API submission
+# =========================================================
+
+function ConvertFrom-PlatformSecureString {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [System.Security.SecureString]$SecureValue
+    )
+
+    $pointer = [IntPtr]::Zero
+
+    try {
+
+        $pointer = [Runtime.InteropServices.Marshal]::
+            SecureStringToBSTR($SecureValue)
+
+        return [Runtime.InteropServices.Marshal]::
+            PtrToStringBSTR($pointer)
+
+    }
+    finally {
+
+        if ($pointer -ne [IntPtr]::Zero) {
+
+            [Runtime.InteropServices.Marshal]::
+                ZeroFreeBSTR($pointer)
+        }
+    }
+}
+
+# =========================================================
+# Environment variable cleanup
+# =========================================================
+
+function Clear-PlatformEnvironment {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string[]]$Names
+    )
+
+    foreach ($name in $Names) {
+
+        if ($name -notmatch '^[a-zA-Z_][a-zA-Z0-9_]*$') {
+            throw 'Invalid environment variable name.'
+        }
+
+        [Environment]::SetEnvironmentVariable(
+            $name,
+            $null,
+            [EnvironmentVariableTarget]::Process
+        )
+    }
 }
