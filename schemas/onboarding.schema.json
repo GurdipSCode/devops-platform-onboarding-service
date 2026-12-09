@@ -1,0 +1,332 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OpenTofu Platform Onboarding Configuration",
+  "description": "Non-sensitive configuration used to onboard OpenTofu services into Vault, Lynx and Buildkite.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "provider",
+    "environment",
+    "vault",
+    "variables"
+  ],
+  "properties": {
+    "provider": {
+      "description": "Supported OpenTofu service provider.",
+      "type": "string",
+      "enum": [
+        "octopus",
+        "netbox",
+        "netlify",
+        "github",
+        "vault",
+        "azure",
+        "mondoo"
+      ]
+    },
+    "environment": {
+      "description": "Target deployment environment.",
+      "type": "string",
+      "enum": [
+        "dev",
+        "prd"
+      ]
+    },
+    "vault": {
+      "description": "Destination Vault configuration.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "namespace",
+        "mount",
+        "path"
+      ],
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "pattern": "^DevOps/opentofu-services/(octopus|netbox|netlify|github|vault|azure|mondoo)/(dev|prd)$"
+        },
+        "mount": {
+          "description": "Vault KV v2 secrets engine mount.",
+          "const": "kv"
+        },
+        "path": {
+          "description": "Non-sensitive configuration secret path.",
+          "const": "config"
+        }
+      }
+    },
+    "variables": {
+      "description": "Approved non-sensitive runtime configuration stored in Vault.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "DEPLOY_ENV",
+        "TF_VAR_FILE"
+      ],
+      "properties": {
+        "DEPLOY_ENV": {
+          "type": "string",
+          "enum": [
+            "dev",
+            "prd"
+          ]
+        },
+        "TF_VAR_FILE": {
+          "description": "Repository-relative OpenTofu variable file.",
+          "type": "string",
+          "pattern": "^environments/(dev|prd)\\.tfvars$"
+        },
+        "OCTOPUS_URL": {
+          "$ref": "#/$defs/httpsUrl"
+        },
+        "NETBOX_URL": {
+          "$ref": "#/$defs/httpsUrl"
+        },
+        "NETLIFY_API_URL": {
+          "$ref": "#/$defs/httpsUrl"
+        },
+        "GITHUB_BASE_URL": {
+          "$ref": "#/$defs/httpsUrl"
+        },
+        "MONDOO_API_URL": {
+          "$ref": "#/$defs/httpsUrl"
+        },
+        "ARM_ENVIRONMENT": {
+          "type": "string",
+          "enum": [
+            "public",
+            "usgovernment",
+            "china"
+          ]
+        }
+      }
+    }
+  },
+  "$defs": {
+    "httpsUrl": {
+      "type": "string",
+      "format": "uri",
+      "minLength": 9,
+      "maxLength": 2048,
+      "pattern": "^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?(/[a-zA-Z0-9._~/%-]*)?$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "environment": {
+            "const": "dev"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "vault": {
+            "properties": {
+              "namespace": {
+                "pattern": "/dev$"
+              }
+            }
+          },
+          "variables": {
+            "properties": {
+              "DEPLOY_ENV": {
+                "const": "dev"
+              },
+              "TF_VAR_FILE": {
+                "const": "environments/dev.tfvars"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "environment": {
+            "const": "prd"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "vault": {
+            "properties": {
+              "namespace": {
+                "pattern": "/prd$"
+              }
+            }
+          },
+          "variables": {
+            "properties": {
+              "DEPLOY_ENV": {
+                "const": "prd"
+              },
+              "TF_VAR_FILE": {
+                "const": "environments/prd.tfvars"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "provider": {
+            "const": "octopus"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "vault": {
+            "properties": {
+              "namespace": {
+                "pattern": "^DevOps/opentofu-services/octopus/"
+              }
+            }
+          },
+          "variables": {
+            "required": [
+              "OCTOPUS_URL"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "provider": {
+            "const": "netbox"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "vault": {
+            "properties": {
+              "namespace": {
+                "pattern": "^DevOps/opentofu-services/netbox/"
+              }
+            }
+          },
+          "variables": {
+            "required": [
+              "NETBOX_URL"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "provider": {
+            "const": "netlify"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "vault": {
+            "properties": {
+              "namespace": {
+                "pattern": "^DevOps/opentofu-services/netlify/"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "provider": {
+            "const": "github"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "vault": {
+            "properties": {
+              "namespace": {
+                "pattern": "^DevOps/opentofu-services/github/"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "provider": {
+            "const": "vault"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "vault": {
+            "properties": {
+              "namespace": {
+                "pattern": "^DevOps/opentofu-services/vault/"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "provider": {
+            "const": "azure"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "vault": {
+            "properties": {
+              "namespace": {
+                "pattern": "^DevOps/opentofu-services/azure/"
+              }
+            }
+          },
+          "variables": {
+            "required": [
+              "ARM_ENVIRONMENT"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "provider": {
+            "const": "mondoo"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "vault": {
+            "properties": {
+              "namespace": {
+                "pattern": "^DevOps/opentofu-services/mondoo/"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
