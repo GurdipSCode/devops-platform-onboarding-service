@@ -17,6 +17,19 @@ function Get-BuildkiteManagementToken {
 
     $ErrorActionPreference = 'Stop'
 
+    $SourceNamespace = $SourceNamespace.Trim('/')
+    $authNamespace = $Session.Namespace.Trim('/')
+
+    if (
+        $SourceNamespace -cne $authNamespace -and
+        -not $SourceNamespace.StartsWith(
+            "$authNamespace/",
+            [StringComparison]::Ordinal
+        )
+    ) {
+        throw 'Source namespace is outside the authenticated namespace.'
+    }
+
     try {
         $response = Invoke-RestMethod `
             -Method GET `
@@ -82,7 +95,9 @@ function Invoke-BuildkiteApi {
     }
 
     if ($null -ne $Body) {
+
         $arguments.ContentType = 'application/json'
+
         $arguments.Body = ConvertTo-Json `
             -InputObject $Body `
             -Depth 20 `
@@ -93,6 +108,7 @@ function Invoke-BuildkiteApi {
         Invoke-RestMethod @arguments
     }
     catch {
+
         $response = $_.Exception.Response
 
         if (
@@ -103,7 +119,22 @@ function Invoke-BuildkiteApi {
             return $null
         }
 
-        throw "Buildkite API request failed: $Method $Path"
+        $statusCode = if ($null -ne $response) {
+            [int]$response.StatusCode
+        }
+        else {
+            'Unknown'
+        }
+
+        throw (
+            "Buildkite API request failed: " +
+            "$Method $Path (HTTP $statusCode)"
+        )
+    }
+    finally {
+        $arguments.Headers.Clear()
+        $arguments.Clear()
+        $Token = $null
     }
 }
 
@@ -130,8 +161,7 @@ function Initialize-BuildkitePipeline {
         [string]$Repository,
 
         [Parameter(Mandatory)]
-        [ValidateNotNullOrEmpty()]
-        [string]$ClusterId,
+        [guid]$ClusterId,
 
         [Parameter(Mandatory)]
         [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')]
@@ -141,6 +171,7 @@ function Initialize-BuildkitePipeline {
 
         [string]$SourceNamespace = 'DevOps',
 
+        [ValidatePattern('^[a-zA-Z0-9._/-]+$')]
         [string]$DefaultBranch = 'main',
 
         [string]$PipelineFile = '.buildkite/pipeline.yml'
@@ -154,6 +185,8 @@ function Initialize-BuildkitePipeline {
 
     $authNamespace = $Session.Namespace.Trim('/')
 
+    # Validate namespace boundary.
+
     if (
         $namespace -cne $authNamespace -and
         -not $namespace.StartsWith(
@@ -164,9 +197,7 @@ function Initialize-BuildkitePipeline {
         throw 'Target namespace is outside the authenticated namespace.'
     }
 
-    if ($DefaultBranch -notmatch '^[a-zA-Z0-9._/-]+$') {
-        throw 'Invalid default branch.'
-    }
+    # Validate repository-relative pipeline path.
 
     if (
         $PipelineFile -notmatch '^[a-zA-Z0-9_./-]+\.ya?ml$' -or
@@ -176,14 +207,28 @@ function Initialize-BuildkitePipeline {
         throw 'PipelineFile must be a repository-relative YAML path.'
     }
 
+    # Production deployments must use main.
+
+    if (
+        $Environment -eq 'prd' -and
+        $DefaultBranch -cne 'main'
+    ) {
+        throw 'Production deployment pipelines must use main.'
+    }
+
+    # Generate pipeline name.
+
     $pipelineName = "terraform-deploy-$Provider-$Environment"
     $pipelineSlug = $pipelineName
 
-    $secretSuffix = (
-        "${Provider}_${Environment}"
-    ).ToUpperInvariant().Replace('-', '_')
+    # Generate independent Vault secret references.
 
-    $secretKey = "VAULT_${secretSuffix}_APPROLE"
+    $secretPrefix = (
+        "devops_terraform_services_${Provider}_${Environment}"
+    ).ToLowerInvariant().Replace('-', '_')
+
+    $roleIdSecretKey = "${secretPrefix}_roleid"
+    $secretIdSecretKey = "${secretPrefix}_secretid"
 
     $token = $null
 
@@ -195,26 +240,50 @@ function Initialize-BuildkitePipeline {
             -Session $Session `
             -SourceNamespace $SourceNamespace
 
-        # Production deployments only run from main.
-        # Development deployments also default to main,
-        # with environment-specific approval handled by
-        # the deployment pipeline.
-
-        $branchFilter = $DefaultBranch
-
-        # Only Vault authentication variables are persisted.
+        # Validate Vault address.
 
         $vaultAddress = $Session.Address.TrimEnd('/')
 
+        $parsedUri = $null
+
+        if (
+            -not [Uri]::TryCreate(
+                $vaultAddress,
+                [UriKind]::Absolute,
+                [ref]$parsedUri
+            ) -or
+            $parsedUri.Scheme -ne 'https' -or
+            $parsedUri.UserInfo -or
+            $parsedUri.Query -or
+            $parsedUri.Fragment
+        ) {
+            throw 'Vault address must be a valid HTTPS URL.'
+        }
+
+        # Escape values for YAML single-quoted strings.
+
         $vaultAddressYaml = $vaultAddress.Replace("'", "''")
         $namespaceYaml = $namespace.Replace("'", "''")
-        $secretKeyYaml = $secretKey.Replace("'", "''")
+
+        $roleIdSecretKeyYaml = $roleIdSecretKey.Replace(
+            "'",
+            "''"
+        )
+
+        $secretIdSecretKeyYaml = $secretIdSecretKey.Replace(
+            "'",
+            "''"
+        )
+
+        # Only Vault authentication configuration
+        # is persisted as pipeline environment variables.
 
         $configuration = @"
 env:
   VAULT_ADDR: '$vaultAddressYaml'
   VAULT_NAMESPACE: '$namespaceYaml'
-  VAULT_APPROLE_SECRET_KEY: '$secretKeyYaml'
+  VAULT_ROLE_ID_SECRET_KEY: '$roleIdSecretKeyYaml'
+  VAULT_SECRET_ID_SECRET_KEY: '$secretIdSecretKeyYaml'
 
 steps:
   - label: ":pipeline: Upload deployment pipeline"
@@ -224,16 +293,16 @@ steps:
       queue: "$Queue"
 "@
 
-        # Define desired Buildkite pipeline configuration.
+        # Define desired pipeline configuration.
 
         $desired = @{
-            name           = $pipelineName
-            repository     = $Repository
-            description    = "OpenTofu deployment for $Provider ($Environment)"
-            default_branch = $DefaultBranch
-            branch_configuration = $branchFilter
-            cluster_id     = $ClusterId
-            configuration  = $configuration
+            name                 = $pipelineName
+            repository           = $Repository
+            description          = "OpenTofu deployment for $Provider ($Environment)"
+            default_branch       = $DefaultBranch
+            branch_configuration = $DefaultBranch
+            cluster_id           = $ClusterId.ToString()
+            configuration        = $configuration
         }
 
         $collectionPath = (
@@ -242,7 +311,7 @@ steps:
 
         $pipelinePath = "$collectionPath/$pipelineSlug"
 
-        # Inspect existing pipeline.
+        # Discover existing pipeline.
 
         $existing = Invoke-BuildkiteApi `
             -Method GET `
@@ -250,46 +319,63 @@ steps:
             -Token $token `
             -Allow404
 
+        # Create pipeline if it does not exist.
+
         if ($null -eq $existing) {
 
-            if ($PSCmdlet.ShouldProcess(
+            if (-not $PSCmdlet.ShouldProcess(
                 $pipelineSlug,
                 'Create Buildkite deployment pipeline'
             )) {
-                $pipeline = Invoke-BuildkiteApi `
-                    -Method POST `
-                    -Path $collectionPath `
-                    -Token $token `
-                    -Body $desired
-
-                Write-Host "Created pipeline: $pipelineSlug"
-
-                return [pscustomobject]@{
-                    Organisation = $Organisation
-                    PipelineSlug = $pipeline.slug
-                    PipelineId   = $pipeline.id
-                    ClusterId    = $ClusterId
-                    Queue        = $Queue
-                    Namespace    = $namespace
-                    SecretKey    = $secretKey
-                    Created      = $true
-                }
+                return
             }
 
-            return
+            $pipeline = Invoke-BuildkiteApi `
+                -Method POST `
+                -Path $collectionPath `
+                -Token $token `
+                -Body $desired
+
+            Write-Host "Created pipeline: $pipelineSlug"
+
+            return [pscustomobject]@{
+                Organisation = $Organisation
+                PipelineSlug = $pipeline.slug
+                PipelineId   = $pipeline.id
+                ClusterId    = $ClusterId.ToString()
+                Queue        = $Queue
+                Namespace    = $namespace
+                RoleIdKey    = $roleIdSecretKey
+                SecretIdKey  = $secretIdSecretKey
+                Created      = $true
+                Updated      = $false
+            }
         }
 
-        # Refuse to silently move an existing pipeline
-        # into a different Buildkite cluster.
+        # Validate existing cluster association.
 
-        if ([string]$existing.cluster_id -cne $ClusterId) {
+        $clusterProperty = $existing.PSObject.Properties[
+            'cluster_id'
+        ]
+
+        if (-not $clusterProperty) {
+            throw (
+                'Unable to verify existing pipeline cluster. ' +
+                'Manual review is required.'
+            )
+        }
+
+        if (
+            [string]$clusterProperty.Value -ne
+            $ClusterId.ToString()
+        ) {
             throw (
                 "Pipeline $pipelineSlug belongs to another cluster. " +
                 'Cluster migration requires manual review.'
             )
         }
 
-        # Compare existing configuration.
+        # Compare existing and desired configuration.
 
         $changes = @{}
 
@@ -327,34 +413,54 @@ steps:
             }
         }
 
+        $updated = $false
+
+        # Reconcile pipeline configuration.
+
         if ($changes.Count -gt 0) {
+
+            Write-Host (
+                "Pipeline configuration changes detected: " +
+                "$pipelineSlug"
+            )
+
+            foreach ($key in ($changes.Keys | Sort-Object)) {
+                Write-Host " - $key"
+            }
 
             if ($PSCmdlet.ShouldProcess(
                 $pipelineSlug,
                 'Update Buildkite deployment pipeline'
             )) {
+
                 Invoke-BuildkiteApi `
                     -Method PATCH `
                     -Path $pipelinePath `
                     -Token $token `
                     -Body $changes | Out-Null
 
+                $updated = $true
+
                 Write-Host "Updated pipeline: $pipelineSlug"
             }
         }
         else {
-            Write-Verbose "Pipeline already compliant: $pipelineSlug"
+            Write-Host "Pipeline already compliant: $pipelineSlug"
         }
+
+        # Return non-sensitive metadata.
 
         return [pscustomobject]@{
             Organisation = $Organisation
             PipelineSlug = $pipelineSlug
             PipelineId   = $existing.id
-            ClusterId    = $ClusterId
+            ClusterId    = $ClusterId.ToString()
             Queue        = $Queue
             Namespace    = $namespace
-            SecretKey    = $secretKey
+            RoleIdKey    = $roleIdSecretKey
+            SecretIdKey  = $secretIdSecretKey
             Created      = $false
+            Updated      = $updated
         }
     }
     finally {
