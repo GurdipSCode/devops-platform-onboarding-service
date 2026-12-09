@@ -1,0 +1,20 @@
+# Runtime configuration repository checkout
+.runtime/
+
+# CI reports
+reports/
+coverage/
+artifacts/
+
+# OpenTofu runtime files
+.terraform/
+.tofu/
+*.tfplan
+*.tfstate
+*.tfstate.*
+crash.log
+
+# Local environment files
+.env
+.env.*
+!.env.example
