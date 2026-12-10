@@ -12,7 +12,7 @@ steps:
     key: "syntax"
 
     agents:
-      queue: "windows"
+      queue: "OpenTofu"
 
     command: |
       pwsh -NoProfile -NonInteractive -File scripts/ci/validate-syntax.ps1
