@@ -2,18 +2,20 @@
 
 [CmdletBinding(DefaultParameterSetName = 'DryRun')]
 param(
-    [string]$VaultAddress = $env:VAULT_ADDR,
+    [string]$VaultAddress = "http://vaultdev.gssira.com:8200",
 
     [string]$VaultNamespace = 'DevOps',
 
+    [string]$LynxApiUrl = 'https://lynx.gssira.com/api/v1',
+
+    [string]$LynxBackendUrl = 'https://lynx.gssira.com',
+
     [string]$BuildkiteOrganisation = 'gurdipdevops',
 
-    [string]$PipelineSlug = 'platform-onboarding-service',
+    [string]$PipelineSlug = 'devops-platform-onboarding-service',
 
-    [Parameter(Mandatory)]
     [guid]$ClusterId,
 
-    [Parameter(Mandatory)]
     [guid]$QueueId,
 
     [string]$Branch = 'main',
@@ -43,6 +45,11 @@ param(
 Set-StrictMode -Version Latest
 
 $ErrorActionPreference = 'Stop'
+$InformationPreference = 'SilentlyContinue'
+$VerbosePreference = 'SilentlyContinue'
+$DebugPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+Write-Verbose '[DEBUG] Bootstrap started'
 
 # ============================================================
 # Import shared functions
@@ -50,9 +57,18 @@ $ErrorActionPreference = 'Stop'
 
 $scriptsDirectory = Split-Path -Parent $PSScriptRoot
 
-. "$scriptsDirectory/common.ps1"
-. "$scriptsDirectory/buildkite/pipeline.ps1"
-. "$scriptsDirectory/buildkite/secrets.ps1"
+Write-Verbose '[DEBUG] Importing common.ps1'
+. "$scriptsDirectory/common.ps1" 6>$null | Out-Null
+Write-Verbose '[DEBUG] Importing pipeline.ps1'
+. "$scriptsDirectory/buildkite/pipeline.ps1" 6>$null | Out-Null
+Write-Verbose '[DEBUG] Importing secrets.ps1'
+. "$scriptsDirectory/buildkite/secrets.ps1" 6>$null | Out-Null
+$ErrorActionPreference = 'Stop'
+$InformationPreference = 'SilentlyContinue'
+$VerbosePreference = 'SilentlyContinue'
+$DebugPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+Write-Verbose '[DEBUG] All imports completed' 
 
 # ============================================================
 # Bootstrap configuration
@@ -87,43 +103,58 @@ $publicationCompleted = $false
 # Validate prerequisites
 # ============================================================
 
+Write-Verbose '[DEBUG] Validating execution environment'
 if ($env:BUILDKITE -eq 'true') {
     throw 'Platform bootstrap must be executed outside Buildkite.'
 }
 
+Write-Verbose '[DEBUG] Validating Vault address presence'
 if ([string]::IsNullOrWhiteSpace($VaultAddress)) {
     throw 'VAULT_ADDR must be configured.'
 }
 
-Assert-HttpsUri -Uri $VaultAddress
+$vaultUri = $null
 
-$vaultUri = [uri]$VaultAddress
+Write-Verbose '[DEBUG] Validating Vault URL'
+if (
+    -not [uri]::TryCreate($VaultAddress, [UriKind]::Absolute, [ref]$vaultUri) -or
+    $vaultUri.Scheme -notin @('http', 'https') -or
+    [string]::IsNullOrWhiteSpace($vaultUri.Host)
+) {
+    throw 'Vault address must be a valid HTTP or HTTPS URL.'
+}
 
+Write-Verbose '[DEBUG] Validating Vault origin'
 if (
     $vaultUri.AbsolutePath -ne '/' -or
     $vaultUri.Query -or
     $vaultUri.Fragment -or
     $vaultUri.UserInfo
 ) {
-    throw 'Vault address must be an HTTPS origin.'
+    throw 'Vault address must be an HTTP or HTTPS origin.'
 }
 
+Write-Verbose '[DEBUG] Validating Vault namespace'
 if ($VaultNamespace -cne 'DevOps') {
     throw 'The onboarding policy is designed for the DevOps namespace.'
 }
 
+Write-Verbose '[DEBUG] Validating branch'
 if ($Branch -cne 'main') {
     throw 'The onboarding pipeline must use the main branch.'
 }
 
-if ($ClusterId -eq [guid]::Empty) {
+Write-Verbose '[DEBUG] Validating cluster ID'
+if ([guid]::Empty.Equals($ClusterId)) {
     throw 'Buildkite cluster ID must not be empty.'
 }
 
-if ($QueueId -eq [guid]::Empty) {
+Write-Verbose '[DEBUG] Validating queue ID'
+if ([guid]::Empty.Equals($QueueId)) {
     throw 'Buildkite queue ID must not be empty.'
 }
 
+Write-Verbose '[DEBUG] Validating token TTL'
 if ($TokenTtl -gt $TokenMaxTtl) {
     throw 'Token TTL must not exceed maximum token TTL.'
 }
@@ -135,14 +166,17 @@ foreach ($name in @($RoleName, $PolicyName, $AuthMount)) {
     }
 }
 
+Write-Verbose '[DEBUG] Validating pipeline slug'
 if ($PipelineSlug -notmatch '^[a-z0-9][a-z0-9-]*$') {
     throw 'Invalid Buildkite pipeline slug.'
 }
 
+Write-Verbose '[DEBUG] Validating organisation slug'
 if ($BuildkiteOrganisation -notmatch '^[a-z0-9][a-z0-9-]*$') {
     throw 'Invalid Buildkite organisation slug.'
 }
 
+Write-Verbose '[DEBUG] Validating policy file'
 if (-not (Test-Path -LiteralPath $policyPath -PathType Leaf)) {
     throw "Onboarding ACL policy file not found: $policyPath"
 }
@@ -155,6 +189,8 @@ $policyContent = Get-Content `
 # Display bootstrap summary
 # ============================================================
 
+Write-Verbose '[DEBUG] Prerequisite validation completed'
+
 $mode = if ($isDryRun) {
     'DRY RUN'
 }
@@ -162,22 +198,22 @@ else {
     'APPLY'
 }
 
-Write-Host ''
-Write-Host '================================================'
-Write-Host ' OpenTofu Platform Bootstrap'
-Write-Host '================================================'
-Write-Host " Mode:          $mode"
-Write-Host " Vault address: $VaultAddress"
-Write-Host " Namespace:     $VaultNamespace"
-Write-Host " Policy:        $PolicyName"
-Write-Host " AppRole:       $RoleName"
-Write-Host " Organisation:  $BuildkiteOrganisation"
-Write-Host " Pipeline:      $PipelineSlug"
-Write-Host " Branch:        $Branch"
-Write-Host " Cluster ID:    $ClusterId"
-Write-Host " Queue ID:      $QueueId"
-Write-Host '================================================'
-Write-Host ''
+Write-Verbose ''
+Write-Verbose '================================================'
+Write-Verbose ' OpenTofu Platform Bootstrap'
+Write-Verbose '================================================'
+Write-Verbose " Mode:          $mode"
+Write-Verbose " Vault address: $VaultAddress"
+Write-Verbose " Namespace:     $VaultNamespace"
+Write-Verbose " Policy:        $PolicyName"
+Write-Verbose " AppRole:       $RoleName"
+Write-Verbose " Organisation:  $BuildkiteOrganisation"
+Write-Verbose " Pipeline:      $PipelineSlug"
+Write-Verbose " Branch:        $Branch"
+Write-Verbose " Cluster ID:    $ClusterId"
+Write-Verbose " Queue ID:      $QueueId"
+Write-Verbose '================================================'
+Write-Verbose ''
 
 # ============================================================
 # Dry-run execution
@@ -185,23 +221,22 @@ Write-Host ''
 
 if ($isDryRun) {
 
-    Write-Host 'The following operations would be performed:'
-    Write-Host ''
+    Write-Verbose 'The following operations would be performed:'
+    Write-Verbose ''
 
-    Write-Host ' - Validate administrator Vault token'
-    Write-Host ' - Validate central platform secrets'
-    Write-Host ' - Check existing Buildkite pipeline and secrets'
-    Write-Host ' - Enable Vault AppRole authentication'
-    Write-Host ' - Install onboarding ACL policy'
-    Write-Host ' - Configure platform onboarding AppRole'
-    Write-Host ' - Generate onboarding AppRole credentials'
-    Write-Host ' - Test onboarding AppRole authentication'
-    Write-Host " - Publish Buildkite secret: $roleIdKey"
-    Write-Host " - Publish Buildkite secret: $secretIdKey"
+    Write-Verbose ' - Validate administrator Vault token'
+    Write-Verbose ' - Create KV v2 mount and missing central platform secrets'
+    Write-Verbose ' - Check existing Buildkite pipeline and secrets'
+    Write-Verbose ' - Enable Vault AppRole authentication'
+    Write-Verbose ' - Install onboarding ACL policy'
+    Write-Verbose ' - Configure platform onboarding AppRole'
+    Write-Verbose ' - Generate onboarding AppRole credentials'
+    Write-Verbose ' - Test onboarding AppRole authentication'
+    Write-Verbose " - Publish Buildkite secret: $roleIdKey"
+    Write-Verbose " - Publish Buildkite secret: $secretIdKey"
 
-    Write-Host ''
-    Write-Host 'Dry run completed. No changes made.' `
-        -ForegroundColor Green
+    Write-Verbose ''
+    Write-Verbose 'Dry run completed. No changes made.'
 
     return
 }
@@ -230,7 +265,7 @@ try {
     # 1. Validate administrator token
     # ========================================================
 
-    Write-Host '[1/9] Validating Vault administrator session'
+    Write-Verbose '[1/9] Validating Vault administrator session'
 
     Invoke-VaultApi `
         -Session $vaultSession `
@@ -243,50 +278,104 @@ try {
     # 2. Validate central platform secrets
     # ========================================================
 
-    Write-Host '[2/9] Validating central platform secrets'
+    Write-Verbose '[2/9] Initialising central platform secrets'
 
-    $lynxConfiguration = Get-VaultKvSecret `
-        -Session $vaultSession `
-        -Namespace $VaultNamespace `
-        -MountPath 'kv' `
-        -Path 'platform/lynx/config'
+    $mounts = Invoke-VaultApi -Session $vaultSession `
+        -Namespace $VaultNamespace -Method GET -Path 'sys/mounts'
+    $mountMap = $mounts.data | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable
+    if (-not $mountMap.Contains('kv/')) {
+        Invoke-VaultApi -Session $vaultSession -Namespace $VaultNamespace `
+            -Method POST -Path 'sys/mounts/kv' -Body @{
+                type = 'kv'; options = @{ version = '2' }
+                description = 'Platform secrets'
+            } | Out-Null
+        Write-Verbose 'Created KV v2 mount: kv/'
+    } elseif ($mountMap['kv/'].type -ne 'kv' -or [string]$mountMap['kv/'].options.version -ne '2') {
+        throw 'Existing kv/ mount is not KV v2. Refusing to modify it.'
+    }
 
-    Assert-VaultKvFields `
-        -Data $lynxConfiguration.Data `
-        -Fields @(
-            'api_url'
-            'backend_url'
-        )
+    $lynxConfiguration = Get-VaultKvSecret -Session $vaultSession `
+        -Namespace $VaultNamespace -MountPath 'kv' -Path 'platform/lynx/config' -Allow404
+    if ($null -eq $lynxConfiguration) {
+        if ($null -ne (Get-VaultKvMetadata -Session $vaultSession -Namespace $VaultNamespace -Path 'platform/lynx/config' -Allow404)) {
+            throw 'Lynx configuration has existing metadata but no readable current version. Restore it manually.'
+        }
+        Assert-HttpsUri -Uri $LynxApiUrl
+        Assert-HttpsUri -Uri $LynxBackendUrl
+        New-VaultKvSecret -Session $vaultSession -Namespace $VaultNamespace `
+            -Path 'platform/lynx/config' -Data @{
+                api_url = $LynxApiUrl.TrimEnd('/')
+                backend_url = $LynxBackendUrl.TrimEnd('/')
+            } -Confirm:$false | Out-Null
+        Write-Verbose 'Created platform/lynx/config'
+        $lynxConfiguration = Get-VaultKvSecret -Session $vaultSession `
+            -Namespace $VaultNamespace -Path 'platform/lynx/config'
+    }
+    Assert-VaultKvFields -Data $lynxConfiguration.Data -Fields @('api_url','backend_url')
+    Assert-HttpsUri -Uri $lynxConfiguration.Data.api_url
+    Assert-HttpsUri -Uri $lynxConfiguration.Data.backend_url
 
-    Assert-HttpsUri `
-        -Uri $lynxConfiguration.Data.api_url
+    foreach ($entry in @(
+        @{ Path = 'platform/lynx/api-key'; EnvironmentVariable = 'LYNX_API_KEY' }
+        @{ Path = 'platform/buildkite/api-token'; EnvironmentVariable = 'BUILDKITE_API_TOKEN' }
+    )) {
+        $existing = Get-VaultKvSecret -Session $vaultSession -Namespace $VaultNamespace `
+            -Path $entry.Path -Allow404
+        $needsCreate = $null -eq $existing
+        if ($needsCreate) {
+            if ($null -ne (Get-VaultKvMetadata -Session $vaultSession -Namespace $VaultNamespace -Path $entry.Path -Allow404)) {
+                throw "Secret $($entry.Path) has existing metadata but no readable current version. Restore it manually."
+            }
+        }
 
-    Assert-HttpsUri `
-        -Uri $lynxConfiguration.Data.backend_url
-
-    $lynxCredential = Get-VaultKvSecret `
-        -Session $vaultSession `
-        -Namespace $VaultNamespace `
-        -MountPath 'kv' `
-        -Path 'platform/lynx/api-key'
-
-    Assert-VaultKvFields `
-        -Data $lynxCredential.Data `
-        -Fields @('value')
-
-    $lynxCredential = $null
+        if ($needsCreate -or -not $existing.Data.Contains('value') -or
+            [string]::IsNullOrWhiteSpace([string]$existing.Data['value'])) {
+            $plainValue = $null
+            $updatedData = @{}
+            try {
+                if (-not $needsCreate) {
+                    Write-Verbose "Repairing missing or empty value in $($entry.Path)"
+                    foreach ($field in $existing.Data.Keys) {
+                        $updatedData[$field] = $existing.Data[$field]
+                    }
+                }
+                $plainValue = [Environment]::GetEnvironmentVariable($entry.EnvironmentVariable, 'Process')
+                if ([string]::IsNullOrWhiteSpace($plainValue)) {
+                    throw "Missing environment variable $($entry.EnvironmentVariable), required to create or repair $($entry.Path)."
+                }
+                $updatedData['value'] = $plainValue
+                $cas = if ($needsCreate) { 0 } else { [int]$existing.Version }
+                if (-not $needsCreate -and $cas -lt 1) {
+                    throw 'Existing secret version is invalid. Refusing to update.'
+                }
+                Set-VaultKvSecret -Session $vaultSession -Namespace $VaultNamespace `
+                    -Path $entry.Path -Data $updatedData -Cas $cas -Confirm:$false | Out-Null
+                if ($needsCreate) {
+                    Write-Verbose "Created $($entry.Path)"
+                } else {
+                    Write-Verbose "Repaired $($entry.Path)"
+                }
+            } finally {
+                $plainValue = $null
+                $updatedData.Clear()
+            }
+            $existing = Get-VaultKvSecret -Session $vaultSession -Namespace $VaultNamespace -Path $entry.Path
+        } else {
+            Write-Verbose "Reusing $($entry.Path)"
+        }
+        Assert-VaultKvFields -Data $existing.Data -Fields @('value')
+        $existing = $null
+    }
 
     $buildkiteToken = Get-BuildkiteManagementToken `
-        -Session $vaultSession `
-        -SourceNamespace $VaultNamespace `
-        -SecretPath 'platform/buildkite/api-token' `
-        -SecretField 'value'
+        -Session $vaultSession -SourceNamespace $VaultNamespace `
+        -SecretPath 'platform/buildkite/api-token' -SecretField 'value'
 
     # ========================================================
     # 3. Validate Buildkite pipeline and existing secrets
     # ========================================================
 
-    Write-Host '[3/9] Validating Buildkite bootstrap configuration'
+    Write-Verbose '[3/9] Validating Buildkite bootstrap configuration'
 
     $pipeline = Invoke-BuildkiteApi `
         -Method GET `
@@ -332,7 +421,7 @@ try {
     # 4. Enable AppRole authentication
     # ========================================================
 
-    Write-Host '[4/9] Configuring Vault AppRole authentication'
+    Write-Verbose '[4/9] Configuring Vault AppRole authentication'
 
     $authResponse = Invoke-VaultApi `
         -Session $vaultSession `
@@ -364,7 +453,7 @@ try {
             } |
             Out-Null
 
-        Write-Host 'AppRole authentication enabled.'
+        Write-Verbose 'AppRole authentication enabled.'
 
     }
     elseif ($authMounts[$authMountKey].type -ne 'approle') {
@@ -374,14 +463,14 @@ try {
     }
     else {
 
-        Write-Host 'AppRole authentication already enabled.'
+        Write-Verbose 'AppRole authentication already enabled.'
     }
 
     # ========================================================
     # 5. Install onboarding ACL policy
     # ========================================================
 
-    Write-Host '[5/9] Installing onboarding ACL policy'
+    Write-Verbose '[5/9] Installing onboarding ACL policy'
 
     $existingPolicy = Invoke-VaultApi `
         -Session $vaultSession `
@@ -402,7 +491,7 @@ try {
             } |
             Out-Null
 
-        Write-Host 'Onboarding ACL policy created.'
+        Write-Verbose 'Onboarding ACL policy created.'
 
     }
     else {
@@ -423,14 +512,14 @@ try {
             )
         }
 
-        Write-Host 'Onboarding policy already matches.'
+        Write-Verbose 'Onboarding policy already matches.'
     }
 
     # ========================================================
     # 6. Create onboarding AppRole
     # ========================================================
 
-    Write-Host '[6/9] Configuring onboarding AppRole'
+    Write-Verbose '[6/9] Configuring onboarding AppRole'
 
     $rolePath = "auth/$AuthMount/role/$RoleName"
 
@@ -465,7 +554,7 @@ try {
             -Body $roleConfiguration |
             Out-Null
 
-        Write-Host 'Onboarding AppRole created.'
+        Write-Verbose 'Onboarding AppRole created.'
 
     }
     else {
@@ -498,14 +587,14 @@ try {
             )
         }
 
-        Write-Host 'Onboarding AppRole already matches.'
+        Write-Verbose 'Onboarding AppRole already matches.'
     }
 
     # ========================================================
     # 7. Generate AppRole credentials
     # ========================================================
 
-    Write-Host '[7/9] Generating onboarding AppRole credentials'
+    Write-Verbose '[7/9] Generating onboarding AppRole credentials'
 
     $roleIdResponse = Invoke-VaultApi `
         -Session $vaultSession `
@@ -552,7 +641,7 @@ try {
     # 8. Test onboarding AppRole authentication
     # ========================================================
 
-    Write-Host '[8/9] Testing onboarding AppRole authentication'
+    Write-Verbose '[8/9] Testing onboarding AppRole authentication'
 
     $loginBody = @{
         role_id   = $roleId
@@ -612,13 +701,13 @@ try {
     $testSessionToken = $null
     $loginResponse = $null
 
-    Write-Host 'AppRole authentication test successful.'
+    Write-Verbose 'AppRole authentication test successful.'
 
     # ========================================================
     # 9. Publish Buildkite secrets
     # ========================================================
 
-    Write-Host '[9/9] Publishing onboarding Buildkite secrets'
+    Write-Verbose '[9/9] Publishing onboarding Buildkite secrets'
 
     $accessPolicy = @"
 - pipeline_slug: "$PipelineSlug"
@@ -638,7 +727,7 @@ try {
         -Token $buildkiteToken |
         Out-Null
 
-    Write-Host "Created Buildkite secret: $roleIdKey"
+    Write-Verbose "Created Buildkite secret: $roleIdKey"
 
     New-BuildkiteClusterSecret `
         -Organisation $BuildkiteOrganisation `
@@ -650,7 +739,7 @@ try {
         -Token $buildkiteToken |
         Out-Null
 
-    Write-Host "Created Buildkite secret: $secretIdKey"
+    Write-Verbose "Created Buildkite secret: $secretIdKey"
 
     $publicationCompleted = $true
 
@@ -658,19 +747,18 @@ try {
     # Completion summary
     # ========================================================
 
-    Write-Host ''
-    Write-Host '================================================'
-    Write-Host ' PLATFORM BOOTSTRAP COMPLETED' `
-        -ForegroundColor Green
-    Write-Host '================================================'
-    Write-Host " Vault namespace: $VaultNamespace"
-    Write-Host " ACL policy:      $PolicyName"
-    Write-Host " AppRole:         $RoleName"
-    Write-Host " Role ID key:     $roleIdKey"
-    Write-Host " SecretID key:    $secretIdKey"
-    Write-Host " SecretID TTL:    $SecretIdTtl seconds"
-    Write-Host '================================================'
-    Write-Host ''
+    Write-Verbose ''
+    Write-Verbose '================================================'
+    Write-Verbose ' PLATFORM BOOTSTRAP COMPLETED'
+    Write-Verbose '================================================'
+    Write-Verbose " Vault namespace: $VaultNamespace"
+    Write-Verbose " ACL policy:      $PolicyName"
+    Write-Verbose " AppRole:         $RoleName"
+    Write-Verbose " Role ID key:     $roleIdKey"
+    Write-Verbose " SecretID key:    $secretIdKey"
+    Write-Verbose " SecretID TTL:    $SecretIdTtl seconds"
+    Write-Verbose '================================================'
+    Write-Verbose ''
 
 }
 catch {
