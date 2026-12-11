@@ -179,4 +179,4 @@
             MaximumLineLength = 120
         }
     }
-}PSScriptAnalyzerSettings.psd1
+}
