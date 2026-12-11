@@ -1,5 +1,5 @@
 env:
-  VAULT_ADDR: "https://vault.gssira.com"
+  VAULT_ADDR: "http://vaultdev.gssira.com"
   VAULT_NAMESPACE: "DevOps"
 
 steps:
