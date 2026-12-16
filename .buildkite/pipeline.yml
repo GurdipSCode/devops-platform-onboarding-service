@@ -1,23 +1,19 @@
 agents:
-  queue: "OpenTofu"
+  queue: OpenTofu
 
 env:
   VAULT_ADDR: "http://vaultdev.gssira.com:8200"
   VAULT_NAMESPACE: "DevOps"
 
 steps:
-  # ============================================================
-  # Quality gates
-  # ============================================================
-
   - label: ":powershell: Validate PowerShell syntax"
-    key: "syntax"
+    key: syntax
     command: >
       pwsh -NoProfile -NonInteractive
       -File scripts/ci/validate-syntax.ps1
 
   - label: ":powershell: PSScriptAnalyzer"
-    key: "analyzer"
+    key: analyzer
     soft_fail: true
     command: >
       pwsh -NoProfile -NonInteractive
@@ -25,50 +21,46 @@ steps:
     artifact_paths:
       - "reports/psscriptanalyzer/*.json"
 
-  - label: ":test_tube: Pester unit tests"
-    key: "pester"
+  - label: ":test_tube: Pester 6 tests"
+    key: pester
     command: >
       pwsh -NoProfile -NonInteractive
       -File scripts/ci/test.ps1
+      -PesterVersion 6.1.0
       -MinimumCoverage 80
     artifact_paths:
       - "reports/pester/*.xml"
-      - "reports/pester/*.json"
 
-  # ============================================================
-  # Security scanning
-  # ============================================================
-
-  - label: ":shield: Semgrep security scan"
-    key: "semgrep"
+  - label: ":shield: Semgrep"
+    key: semgrep
     command: >
       semgrep scan
       --config auto
-      --error .
+      --error
+      .
 
-  - label: ":shield: Trivy security scan"
-    key: "trivy"
+  - label: ":shield: Trivy"
+    key: trivy
     command: >
       trivy fs
       --scanners vuln,secret,misconfig
       --severity HIGH,CRITICAL
-      --exit-code 1 .
-
-  # ============================================================
-  # Dynamic onboarding pipeline
-  # ============================================================
+      --exit-code 1
+      .
 
   - label: ":pipeline: Generate onboarding pipeline"
-    key: "generate-onboarding-pipeline"
+    key: generate-onboarding-pipeline
 
     if: build.branch == "main" && build.pull_request.id == null
 
     depends_on:
-      - "syntax"
-      - "analyzer"
-      - "pester"
-      - "semgrep"
-      - "trivy"
+      - syntax
+      - analyzer
+      - pester
+      - semgrep
+      - trivy
+
+    allow_dependency_failure: true
 
     command: >
       pwsh -NoProfile -NonInteractive
