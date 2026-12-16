@@ -1,7 +1,7 @@
 #requires -Version 7.4
 [CmdletBinding()]
 param(
-    [string]$Repository = 'git@github.com:GurdipSCode/platform-environment-config.git',
+    [string]$Repository = 'https://github.com/GurdipSCode/platform-environment-config.git',
 
     [string]$Branch = 'main',
 
