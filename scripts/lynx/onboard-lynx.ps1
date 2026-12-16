@@ -81,7 +81,8 @@ function Get-LynxResourceCollection {
     }
 }
 
-function Test-OnboardingLynxLock {
+function Test-OnboardingLynxLock
+{
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$BackendBase,
@@ -100,24 +101,27 @@ function Test-OnboardingLynxLock {
     $locked = $false
 
     $body = @{
-        ID        = $lockId
+        ID = $lockId
         Operation = 'onboarding-lock-test'
-        Info      = 'Buildkite onboarding verification'
-        Who       = 'buildkite-backend-onboarding'
-        Version   = '1.0'
-        Created   = [DateTime]::UtcNow.ToString('o')
-        Path      = "$BackendBase/state"
+        Info = 'Buildkite onboarding verification'
+        Who = 'buildkite-backend-onboarding'
+        Version = '1.0'
+        Created = [DateTime]::UtcNow.ToString('o')
+        Path = "$BackendBase/state"
     }
 
-    try {
+    try
+    {
         Invoke-PlatformApi -Method POST -Uri "$BackendBase/lock" -Headers $headers -Body $body |
                 Out-Null
 
         $locked = $true
     }
-    finally {
-        if ($locked) {
-            $unlockUri = "${BackendBase}/unlock?ID=$([Uri]::EscapeDataString($lockId))"
+    finally
+    {
+        if ($locked)
+        {
+            $unlockUri = "${BackendBase}/unlock?ID=$([Uri]::EscapeDataString($lockId) )"
 
             # Only release the lock acquired by this operation.
             Invoke-PlatformApi -Method POST -Uri $unlockUri -Headers $headers -Body $body |
@@ -126,3 +130,4 @@ function Test-OnboardingLynxLock {
 
         $headers.Clear()
     }
+}
