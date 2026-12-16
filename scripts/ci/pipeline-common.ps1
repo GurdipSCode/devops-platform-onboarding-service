@@ -1,51 +1,55 @@
 #requires -Version 7.4
 
+Set-StrictMode -Version Latest
+
 function Assert-OnboardingBuild {
     [CmdletBinding()]
     param()
 
-    if ($env:BUILDKITE -ne 'true') {
-        throw 'This operation requires Buildkite.'
+    if ($env:BUILDKITE -cne 'true') {
+        throw 'This operation must run inside a Buildkite build.'
     }
 
     if ($env:BUILDKITE_BRANCH -cne 'main') {
-        throw 'Onboarding is only permitted from main.'
+        throw 'Onboarding is restricted to the main branch.'
     }
 
-    if ($env:BUILDKITE_PULL_REQUEST -ne 'false') {
-        throw 'Onboarding is not permitted from pull requests.'
+    if ($env:BUILDKITE_PULL_REQUEST -cne 'false') {
+        throw 'Onboarding is not permitted in pull request builds.'
     }
 
-    if (-not (Get-Command buildkite-agent -ErrorAction SilentlyContinue)) {
-        throw 'Buildkite agent CLI was not found.'
+    if (-not (Get-Command buildkite-agent -CommandType Application -ErrorAction SilentlyContinue)) {
+        throw 'The buildkite-agent CLI is required.'
     }
 }
 
-function Get-OnboardingMetadatum {
+function Get-OnboardingMetadata {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
+        [ValidateNotNullOrEmpty()]
         [string]$Key
     )
 
-    $result = @( & buildkite-agent meta-data get $Key )
+    Assert-OnboardingBuild
 
-    if ($LASTEXITCODE -ne 0) {
-        throw "Unable to retrieve Buildkite metadata: $Key"
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $false
+
+    $agent = Get-Command buildkite-agent -CommandType Application |
+            Select-Object -First 1
+
+    $output = @(& $agent.Source meta-data get $Key)
+    $exitCode = $LASTEXITCODE
+
+    if ($exitCode -ne 0) {
+        throw "Unable to retrieve required Buildkite metadata: $Key (exit code $exitCode)."
     }
 
-    if ($result.Count -ne 1) {
-        throw "Invalid Buildkite metadata: $Key"
-    }
-
-    $value = ([string]$result[0]).Trim()
+    $value = ($output -join [Environment]::NewLine).Trim()
 
     if ([string]::IsNullOrWhiteSpace($value)) {
-        throw "Empty Buildkite metadata: $Key"
-    }
-
-    if ($value -match '[\r\n]') {
-        throw "Multiline Buildkite metadata is not permitted: $Key"
+        throw "Required Buildkite metadata is empty: $Key"
     }
 
     return $value
@@ -58,26 +62,41 @@ function Publish-OnboardingPipeline {
         [System.Collections.IDictionary]$Pipeline
     )
 
-    $path = Join-Path ([System.IO.Path]::GetTempPath()) `
-        "onboarding-$([guid]::NewGuid()).json"
+    Assert-OnboardingBuild
+
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $false
+
+    if (-not $Pipeline.Contains('steps') -or $null -eq $Pipeline['steps'] -or @($Pipeline['steps']).Count -eq 0) {
+        throw 'The generated onboarding pipeline must contain at least one step.'
+    }
+
+    $agent = Get-Command buildkite-agent -CommandType Application |
+            Select-Object -First 1
+
+    $json = ConvertTo-Json -InputObject $Pipeline -Depth 30 -WarningAction Stop
+
+    $temporaryPath = Join-Path ([System.IO.Path]::GetTempPath()) (
+    'onboarding-pipeline-{0}.json' -f [guid]::NewGuid().ToString('N')
+    )
 
     try {
-        $json = ConvertTo-Json -InputObject $Pipeline -Depth 30
+        [System.IO.File]::WriteAllText(
+                $temporaryPath,
+                $json,
+                [System.Text.UTF8Encoding]::new($false)
+        )
 
-        Set-Content `
-            -LiteralPath $path `
-            -Value $json `
-            -Encoding utf8NoBOM
+        & $agent.Source pipeline upload --no-interpolation $temporaryPath
+        $exitCode = $LASTEXITCODE
 
-        & buildkite-agent pipeline upload --no-interpolation $path
-
-        if ($LASTEXITCODE -ne 0) {
-            throw 'Buildkite pipeline upload failed.'
+        if ($exitCode -ne 0) {
+            throw "Unable to upload the generated onboarding pipeline (exit code $exitCode)."
         }
     }
     finally {
-        if (Test-Path -LiteralPath $path) {
-            Remove-Item -LiteralPath $path -Force
+        if (Test-Path -LiteralPath $temporaryPath -PathType Leaf) {
+            Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
         }
     }
 }
