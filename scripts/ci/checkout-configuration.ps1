@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
     [string]$Repository = (
-'https://github.com/GurdipSCode/platform-environment-config.git'
+'$Repository = https://github.com/GurdipSCode/platform-buildkite-environment.git'
 ),
 
     [string]$Branch = 'main',
