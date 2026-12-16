@@ -3,9 +3,10 @@
 [CmdletBinding()]
 param(
     [string]$ConfigurationRoot = (
-        Join-Path $PSScriptRoot '../../.runtime/environment-config'
-    ),
+Join-Path $PSScriptRoot '../../.runtime/environment-config'
+),
 
+    [ValidatePattern('^[a-zA-Z0-9_-]+$')]
     [string]$Queue = 'OpenTofu',
 
     [switch]$DryRun
@@ -15,73 +16,131 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 . "$PSScriptRoot/pipeline-common.ps1"
-. "$PSScriptRoot/../provider/registry.ps1"
+. "$PSScriptRoot/../providers/registry.ps1"
+
+# =========================================================
+# Validate execution environment
+# =========================================================
 
 if (-not $DryRun) {
     Assert-OnboardingBuild
 }
 
-if (Test-Path -LiteralPath $ConfigurationRoot) {
-    throw "Configuration checkout already exists: $ConfigurationRoot"
-}
+# =========================================================
+# Checkout central configuration repository
+# =========================================================
 
-$checkoutParameters = @{
+$checkoutArguments = @{
     DestinationPath = $ConfigurationRoot
 }
 
 if (-not $DryRun) {
-    $checkoutParameters.RecordCommit = $true
+    $checkoutArguments.RecordCommit = $true
 }
 
-& "$PSScriptRoot/checkout-configuration.ps1" @checkoutParameters
+& "$PSScriptRoot/checkout-configuration.ps1" @checkoutArguments
+
+# =========================================================
+# Discover provider definitions
+# =========================================================
 
 $providers = @(
-    Get-ProviderDefinitionList -ConfigurationRoot $ConfigurationRoot
+    Get-ProviderDefinitions `
+        -ConfigurationRoot $ConfigurationRoot
 )
 
-$options = @(
-    foreach ($provider in $providers) {
-        @{
-            label = $provider.displayName
-            value = $provider.provider
-        }
+if ($providers.Count -eq 0) {
+    throw 'No provider definitions were found.'
+}
+
+Write-Host "Discovered $($providers.Count) providers."
+
+# =========================================================
+# Generate provider dropdown options
+# =========================================================
+
+$providerOptions = @(
+foreach ($provider in $providers) {
+    [ordered]@{
+        label = $provider.displayName
+        value = $provider.provider
     }
+}
 )
 
-$pipeline = @{
-    steps = @(
-        @{
-            block      = 'Select provider'
-            key        = 'select-provider'
-            depends_on = 'generate-onboarding-pipeline'
+# =========================================================
+# Generate dynamic Buildkite pipeline
+# =========================================================
 
-            fields     = @(
-                @{
-                    select   = 'Provider'
-                    key      = 'provider'
+$pipeline = [ordered]@{
+    steps = @(
+
+    # -------------------------------------------------
+    # Provider selection
+    # -------------------------------------------------
+
+        [ordered]@{
+            block = ':clipboard: Select provider'
+
+            key = 'select-provider'
+
+            depends_on = @(
+                'generate-onboarding-pipeline'
+            )
+
+            fields = @(
+                [ordered]@{
+                    select = 'Provider'
+
+                    key = 'provider'
+
                     required = $true
-                    options  = $options
+
+                    options = $providerOptions
                 }
             )
         }
 
-        @{
-            label      = ':pipeline: Generate environment selection'
-            key        = 'generate-environment-pipeline'
-            depends_on = 'select-provider'
+    # -------------------------------------------------
+    # Generate environment selection
+    # -------------------------------------------------
 
-            agents     = @{
+        [ordered]@{
+            label = ':pipeline: Generate environment selection'
+
+            key = 'generate-environment-pipeline'
+
+            branches = 'main'
+
+            depends_on = @(
+                'select-provider'
+            )
+
+            agents = @{
                 queue = $Queue
             }
 
-            command    = 'pwsh -NoProfile -NonInteractive -File scripts/ci/generate-environment-pipeline.ps1'
+            command = "pwsh -NoProfile -NonInteractive -File scripts/ci/generate-environment-pipeline.ps1 -Queue $Queue"
         }
     )
 }
 
+# =========================================================
+# Dry-run mode
+# =========================================================
+
 if ($DryRun) {
-    ConvertTo-Json -InputObject $pipeline -Depth 30
+    $pipeline |
+            ConvertTo-Json -Depth 30
+
+    return
 }
-else {
-    Publish-OnboardingPipeline -Pipeline $pipeline
-}
+
+# =========================================================
+# Upload generated pipeline
+# =========================================================
+
+Publish-OnboardingPipeline `
+    -Pipeline $pipeline
+
+Write-Host 'Onboarding provider selection pipeline uploaded.'
