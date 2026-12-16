@@ -1,4 +1,4 @@
-#requires -Version 7.4
+﻿#requires -Version 7.4
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
     'PSReviewUnusedParameter', 'DryRun',
     Justification = 'DryRun only selects the default parameter set.'
@@ -17,11 +17,11 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/pipeline-common.ps1"
 . "$PSScriptRoot/../providers/registry.ps1"
 Assert-OnboardingBuild
-$provider = Get-OnboardingMetadatum -Key provider
-$environment = Get-OnboardingMetadatum -Key environment
+$provider = Get-OnboardingMetadata -Key provider
+$environment = Get-OnboardingMetadata -Key environment
 $definition = Get-ProviderDefinition -ConfigurationRoot $ConfigurationRoot -Provider $provider
 if ($environment -cnotin $definition.environments) { throw 'Invalid environment.' }
-$commit = Get-OnboardingMetadatum -Key environment-config-commit
+$commit = Get-OnboardingMetadata -Key environment-config-commit
 $actual = (& git -C $ConfigurationRoot rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $actual -cne $commit) { throw 'Configuration commit mismatch.' }
 $path = Join-Path $ConfigurationRoot "environments/$provider/$environment.json"
@@ -52,7 +52,7 @@ $inputJson = ConvertTo-Json -Compress -InputObject $approvedInputs
 $inputBytes = [Text.Encoding]::UTF8.GetBytes($inputJson)
 $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($inputBytes))
 if ($Apply) {
-    if ((Get-OnboardingMetadatum -Key onboarding-input-hash) -cne $hash) { throw 'Approved inputs changed.' }
+    if ((Get-OnboardingMetadata -Key onboarding-input-hash) -cne $hash) { throw 'Approved inputs changed.' }
     & "$PSScriptRoot/../onboard.ps1" @arguments -Apply
 }
 else {
