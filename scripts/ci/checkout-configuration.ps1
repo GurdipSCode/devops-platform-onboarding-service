@@ -37,8 +37,80 @@ if ($UseRecordedCommit -and $PSBoundParameters.ContainsKey('Commit')) {
     throw 'Commit and UseRecordedCommit cannot be used together.'
 }
 
-if (-not (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
+$gitCommandName = if ($IsWindows) { 'git.exe' } else { 'git' }
+$gitCommand = Get-Command $gitCommandName -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+
+if (-not $gitCommand) {
     throw 'Git is required.'
+}
+
+$gitExecutable = $gitCommand.Source
+
+function Get-ConfigurationCommit {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$RepositoryPath
+    )
+
+    # Use the resolved executable, not a shell alias or PowerShell function.
+    # Capture stdout only and keep each non-empty line separate.
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $gitExecutable
+    $startInfo.WorkingDirectory = $RepositoryPath
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.CreateNoWindow = $true
+    foreach ($argument in @('--no-pager', 'rev-parse', '--verify', 'HEAD^{commit}')) {
+        $startInfo.ArgumentList.Add($argument)
+    }
+
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+
+    try {
+        if (-not $process.Start()) {
+            throw 'Failed to start Git.'
+        }
+
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+        $stdout = $stdoutTask.GetAwaiter().GetResult()
+        $null = $stderrTask.GetAwaiter().GetResult()
+
+        if ($process.ExitCode -ne 0) {
+            throw "Git could not resolve HEAD to a commit (exit code $($process.ExitCode))."
+        }
+
+        $lines = @(
+        $stdout -split '\r?\n' |
+                ForEach-Object { $_.Trim() } |
+                Where-Object { $_.Length -gt 0 }
+        )
+
+        $hashes = @(
+        $lines |
+                Where-Object { $_ -cmatch '^[0-9a-fA-F]{40}$' } |
+                ForEach-Object { $_.ToLowerInvariant() } |
+                Select-Object -Unique
+        )
+
+        if ($hashes.Count -ne 1) {
+            $lengths = @($lines | ForEach-Object { $_.Length }) -join ', '
+            throw (
+            "Git did not return exactly one unique 40-character SHA-1 commit hash. " +
+                    "Non-empty stdout lines: $($lines.Count); line lengths: [$lengths]."
+            )
+        }
+
+        return $hashes[0]
+    }
+    finally {
+        $process.Dispose()
+    }
 }
 
 if ($RecordCommit -or $UseRecordedCommit) {
@@ -60,8 +132,14 @@ if ($UseRecordedCommit) {
     $Commit = $Commit.Trim()
 }
 
-if ($Commit -and $Commit -cnotmatch '^[a-f0-9]{40}$') {
-    throw 'Configuration commit must be a full 40-character lowercase Git SHA.'
+if ($Commit) {
+    $Commit = $Commit.Trim()
+
+    if ($Commit -cnotmatch '^[0-9a-fA-F]{40}$') {
+        throw 'Configuration commit must be a full 40-character Git SHA.'
+    }
+
+    $Commit = $Commit.ToLowerInvariant()
 }
 
 $expectedDestination = [IO.Path]::GetFullPath(
@@ -97,41 +175,35 @@ try {
 
     Write-Host 'Cloning central platform environment configuration...'
 
-    & git clone --branch $Branch --single-branch --no-tags -- $Repository $destination
+    & $gitExecutable clone --branch $Branch --single-branch --no-tags -- $Repository $destination
 
     if ($LASTEXITCODE -ne 0) {
         throw 'Configuration clone failed.'
     }
 
     if ([string]::IsNullOrWhiteSpace($Commit)) {
-        $resolvedCommit = & git -C $destination rev-parse HEAD
-
-        if ($LASTEXITCODE -ne 0) {
-            throw 'Unable to resolve the configuration commit.'
-        }
-
-        $Commit = ([string]$resolvedCommit).Trim()
+        $Commit = Get-ConfigurationCommit -RepositoryPath $destination
     }
 
     if ($Commit -cnotmatch '^[a-f0-9]{40}$') {
         throw 'Invalid resolved configuration commit.'
     }
 
-    & git -C $destination merge-base --is-ancestor $Commit "origin/$Branch"
+    & $gitExecutable -C $destination merge-base --is-ancestor $Commit "origin/$Branch"
 
     if ($LASTEXITCODE -ne 0) {
         throw 'Selected configuration commit is not an ancestor of origin/main.'
     }
 
-    & git -C $destination checkout --detach $Commit
+    & $gitExecutable -C $destination checkout --detach $Commit
 
     if ($LASTEXITCODE -ne 0) {
         throw 'Configuration checkout failed.'
     }
 
-    $actualCommit = & git -C $destination rev-parse HEAD
+    $actualCommit = Get-ConfigurationCommit -RepositoryPath $destination
 
-    if ($LASTEXITCODE -ne 0 -or ([string]$actualCommit).Trim() -cne $Commit) {
+    if ($actualCommit -cne $Commit) {
         throw 'Configuration checkout commit does not match the requested commit.'
     }
 
