@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 
 Set-StrictMode -Version Latest
 
@@ -31,10 +31,10 @@ function Connect-Vault {
         # Validate required authentication configuration.
 
         $required = @{
-            VAULT_ADDR               = $Address
-            VAULT_NAMESPACE          = $Namespace
-            VAULT_APPROLE_ROLE_ID    = $RoleId
-            VAULT_APPROLE_SECRET_ID  = $SecretId
+            VAULT_ADDR              = $Address
+            VAULT_NAMESPACE         = $Namespace
+            VAULT_APPROLE_ROLE_ID   = $RoleId
+            VAULT_APPROLE_SECRET_ID = $SecretId
         }
 
         foreach ($key in $required.Keys) {

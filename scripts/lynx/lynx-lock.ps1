@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 
 Set-StrictMode -Version Latest
 
@@ -15,7 +15,7 @@ function Test-LynxBackendLock {
 
         [Parameter(Mandatory)]
         [ValidateNotNullOrEmpty()]
-        [string]$Password,
+        [SecureString]$Password,
 
         [ValidateRange(5, 120)]
         [int]$TimeoutSec = 30
@@ -47,9 +47,9 @@ function Test-LynxBackendLock {
     $unlockUri = "$BackendBase/unlock"
 
     if (-not $PSCmdlet.ShouldProcess(
-        $BackendBase,
-        'Verify Lynx backend locking and unlocking'
-    )) {
+            $BackendBase,
+            'Verify Lynx backend locking and unlocking'
+        )) {
         return
     }
 

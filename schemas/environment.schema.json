@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Platform Environment Configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "provider",
+    "environment",
+    "vault",
+    "variables"
+  ],
+  "properties": {
+    "provider": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,62}$"
+    },
+    "environment": {
+      "enum": ["dev", "prd"]
+    },
+    "vault": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "namespace",
+        "mount",
+        "path"
+      ],
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "pattern": "^DevOps/opentofu-services/[a-z][a-z0-9-]*/(dev|prd)$"
+        },
+        "mount": {
+          "const": "kv"
+        },
+        "path": {
+          "const": "config"
+        }
+      }
+    },
+    "variables": {
+      "type": "object",
+      "required": [
+        "DEPLOY_ENV",
+        "TF_VAR_FILE"
+      ],
+      "properties": {
+        "DEPLOY_ENV": {
+          "enum": ["dev", "prd"]
+        },
+        "TF_VAR_FILE": {
+          "type": "string",
+          "pattern": "^environments/(dev|prd)\\.tfvars$"
+        }
+      },
+      "propertyNames": {
+        "pattern": "^[A-Z][A-Z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": [
+          "string",
+          "boolean",
+          "integer"
+        ]
+      }
+    }
+  }
+}

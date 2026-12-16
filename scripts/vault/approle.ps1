@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 
 Set-StrictMode -Version Latest
 
@@ -76,9 +76,9 @@ function Initialize-VaultAppRoleAuth {
     } | ConvertTo-Json -Compress
 
     if ($PSCmdlet.ShouldProcess(
-        "$Namespace/$AuthMount",
-        'Enable AppRole authentication'
-    )) {
+            "$Namespace/$AuthMount",
+            'Enable AppRole authentication'
+        )) {
         try {
             Invoke-RestMethod `
                 -Method POST `
@@ -281,9 +281,9 @@ function Set-VaultAppRole {
     }
 
     if ($PSCmdlet.ShouldProcess(
-        "$Namespace/$RoleName",
-        $action
-    )) {
+            "$Namespace/$RoleName",
+            $action
+        )) {
         try {
             Invoke-RestMethod `
                 -Method POST `
@@ -303,7 +303,7 @@ function Set-VaultAppRole {
     }
 }
 
-function Initialize-VaultServiceAppRoles {
+function Initialize-VaultServiceAppRole {
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)]

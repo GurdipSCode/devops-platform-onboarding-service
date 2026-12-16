@@ -1,10 +1,10 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 
 Set-StrictMode -Version Latest
 
 . "$PSScriptRoot/pipeline.ps1"
 
-function Get-BuildkiteAppRoleSecretNames {
+function Get-BuildkiteAppRoleSecretName {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
@@ -107,7 +107,7 @@ function Assert-BuildkiteSecretPolicy {
 }
 
 function New-BuildkiteClusterSecret {
-    [CmdletBinding()]
+    [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)]
         [string]$Organisation,
@@ -131,6 +131,10 @@ function New-BuildkiteClusterSecret {
         [string]$Token
     )
 
+    if (-not $PSCmdlet.ShouldProcess("$Organisation/$ClusterId/$SecretKey", 'Create Buildkite cluster secret')) {
+        return
+    }
+
     $payload = @{
         key         = $SecretKey
         value       = $SecretValue
@@ -143,9 +147,9 @@ function New-BuildkiteClusterSecret {
         $result = Invoke-BuildkiteApi `
             -Method POST `
             -Path (
-                "organizations/$Organisation/" +
-                "clusters/$ClusterId/secrets"
-            ) `
+            "organizations/$Organisation/" +
+            "clusters/$ClusterId/secrets"
+        ) `
             -Token $Token `
             -Body $payload
 
@@ -236,7 +240,7 @@ function Publish-BuildkiteAppRoleSecret {
 
     # Generate separate secret names.
 
-    $names = Get-BuildkiteAppRoleSecretNames `
+    $names = Get-BuildkiteAppRoleSecretName `
         -Provider $Provider `
         -Environment $Environment
 
@@ -301,9 +305,9 @@ function Publish-BuildkiteAppRoleSecret {
         # Verify existing access policies.
 
         foreach ($existing in @(
-            $existingRoleId
-            $existingSecretId
-        )) {
+                $existingRoleId
+                $existingSecretId
+            )) {
 
             if ($null -ne $existing) {
 
@@ -366,9 +370,9 @@ function Publish-BuildkiteAppRoleSecret {
         # Dry runs must not generate credentials.
 
         if (-not $PSCmdlet.ShouldProcess(
-            "$Organisation/$ClusterId/$PipelineSlug",
-            'Publish separate Vault AppRole secrets'
-        )) {
+                "$Organisation/$ClusterId/$PipelineSlug",
+                'Publish separate Vault AppRole secrets'
+            )) {
             return
         }
 
@@ -433,8 +437,8 @@ function Publish-BuildkiteAppRoleSecret {
                 -Method POST `
                 -Uri "$($Session.Address)/v1/auth/$AuthMount/login" `
                 -Headers @{
-                    'X-Vault-Namespace' = $namespace
-                } `
+                'X-Vault-Namespace' = $namespace
+            } `
                 -ContentType 'application/json' `
                 -Body (@{
                     role_id   = $roleId
@@ -467,9 +471,9 @@ function Publish-BuildkiteAppRoleSecret {
                         -Method POST `
                         -Uri "$($Session.Address)/v1/auth/token/revoke-self" `
                         -Headers @{
-                            'X-Vault-Token'     = $testToken
-                            'X-Vault-Namespace' = $namespace
-                        } `
+                        'X-Vault-Token'     = $testToken
+                        'X-Vault-Namespace' = $namespace
+                    } `
                         -ContentType 'application/json' `
                         -Body '{}' `
                         -TimeoutSec 30 `
@@ -498,7 +502,8 @@ function Publish-BuildkiteAppRoleSecret {
                 -SecretValue $roleId `
                 -Description "Vault Role ID for $Provider/$Environment" `
                 -AccessPolicy $accessPolicy `
-                -Token $token | Out-Null
+                -Token $token `
+                -Confirm:$false | Out-Null
 
             $roleIdCreated = $true
         }
@@ -521,7 +526,8 @@ function Publish-BuildkiteAppRoleSecret {
             -SecretValue $secretId `
             -Description "Vault SecretID for $Provider/$Environment" `
             -AccessPolicy $accessPolicy `
-            -Token $token | Out-Null
+            -Token $token `
+            -Confirm:$false | Out-Null
 
         $secretIdCreated = $true
 

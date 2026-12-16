@@ -1,9 +1,10 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 
 Set-StrictMode -Version Latest
 
 function Get-BuildkiteManagementToken {
     [CmdletBinding()]
+    [OutputType([string])]
     param(
         [Parameter(Mandatory)]
         [psobject]$Session,
@@ -35,15 +36,15 @@ function Get-BuildkiteManagementToken {
             -Method GET `
             -Uri "$($Session.Address)/v1/kv/data/$SecretPath" `
             -Headers @{
-                'X-Vault-Token'     = $Session.Token
-                'X-Vault-Namespace' = $SourceNamespace
-            } `
+            'X-Vault-Token'     = $Session.Token
+            'X-Vault-Namespace' = $SourceNamespace
+        } `
             -TimeoutSec 30 `
             -MaximumRedirection 0 `
             -ErrorAction Stop
 
         $property = $response.data.data.PSObject.Properties[
-            $SecretField
+        $SecretField
         ]
 
         if (
@@ -83,9 +84,9 @@ function Invoke-BuildkiteApi {
     $ErrorActionPreference = 'Stop'
 
     $arguments = @{
-        Method = $Method
-        Uri = "https://api.buildkite.com/v2/$Path"
-        Headers = @{
+        Method             = $Method
+        Uri                = "https://api.buildkite.com/v2/$Path"
+        Headers            = @{
             Authorization = "Bearer $Token"
             Accept        = 'application/json'
         }
@@ -324,9 +325,9 @@ steps:
         if ($null -eq $existing) {
 
             if (-not $PSCmdlet.ShouldProcess(
-                $pipelineSlug,
-                'Create Buildkite deployment pipeline'
-            )) {
+                    $pipelineSlug,
+                    'Create Buildkite deployment pipeline'
+                )) {
                 return
             }
 
@@ -355,7 +356,7 @@ steps:
         # Validate existing cluster association.
 
         $clusterProperty = $existing.PSObject.Properties[
-            'cluster_id'
+        'cluster_id'
         ]
 
         if (-not $clusterProperty) {
@@ -429,9 +430,9 @@ steps:
             }
 
             if ($PSCmdlet.ShouldProcess(
-                $pipelineSlug,
-                'Update Buildkite deployment pipeline'
-            )) {
+                    $pipelineSlug,
+                    'Update Buildkite deployment pipeline'
+                )) {
 
                 Invoke-BuildkiteApi `
                     -Method PATCH `

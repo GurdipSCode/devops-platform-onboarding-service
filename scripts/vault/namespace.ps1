@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 
 Set-StrictMode -Version Latest
 
@@ -31,9 +31,9 @@ function New-VaultNamespace {
     }
 
     if (-not $Namespace.StartsWith(
-        "$authNamespace/",
-        [StringComparison]::Ordinal
-    )) {
+            "$authNamespace/",
+            [StringComparison]::Ordinal
+        )) {
         throw "Target namespace must be beneath $authNamespace."
     }
 
@@ -87,9 +87,9 @@ function New-VaultNamespace {
         }
 
         if ($PSCmdlet.ShouldProcess(
-            $targetNamespace,
-            'Create Vault namespace'
-        )) {
+                $targetNamespace,
+                'Create Vault namespace'
+            )) {
             try {
                 Invoke-RestMethod `
                     -Method POST `
@@ -119,7 +119,7 @@ function New-VaultNamespace {
     }
 }
 
-function Initialize-VaultServiceNamespaces {
+function Initialize-VaultServiceNamespace {
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)]

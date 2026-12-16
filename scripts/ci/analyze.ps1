@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 
 [CmdletBinding()]
 param(
@@ -248,10 +248,10 @@ foreach ($file in $files) {
         $findings.Add($finding)
 
         $colour = switch ($severity) {
-            'Error'       { 'Red' }
-            'Warning'     { 'Yellow' }
+            'Error' { 'Red' }
+            'Warning' { 'Yellow' }
             'Information' { 'Cyan' }
-            default       { 'White' }
+            default { 'White' }
         }
 
         Write-Host (
@@ -297,13 +297,13 @@ $blockingCount = @(
 
 $report = [ordered]@{
 
-    generatedAt = (
+    generatedAt     = (
         [DateTimeOffset]::UtcNow.ToString('o')
     )
 
     analyzerVersion = $analyzerVersion.ToString()
 
-    summary = [ordered]@{
+    summary         = [ordered]@{
         filesChecked     = $files.Count
         filesPassed      = $passed
         filesFailed      = $failed
@@ -314,9 +314,9 @@ $report = [ordered]@{
         analysisFailures = $analysisFailures
     }
 
-    failOnSeverity = $FailOnSeverity
+    failOnSeverity  = $FailOnSeverity
 
-    findings = @($findings.ToArray())
+    findings        = @($findings.ToArray())
 }
 
 $report |

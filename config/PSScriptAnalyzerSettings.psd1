@@ -1,9 +1,9 @@
-@{
+﻿@{
     # =====================================================
     # Global analysis settings
     # =====================================================
 
-    Severity = @(
+    Severity            = @(
         'Error'
         'Warning'
         'Information'
@@ -15,7 +15,7 @@
     # Rule exclusions
     # =====================================================
 
-    ExcludeRules = @(
+    ExcludeRules        = @(
         # Write-Host is intentionally used for CI logging.
         'PSAvoidUsingWriteHost'
     )
@@ -24,17 +24,17 @@
     # Rule configuration
     # =====================================================
 
-    Rules = @{
+    Rules               = @{
 
         # -------------------------------------------------
         # Security
         # -------------------------------------------------
 
-        PSAvoidUsingInvokeExpression = @{
+        PSAvoidUsingInvokeExpression                   = @{
             Enable = $true
         }
 
-        PSAvoidUsingPlainTextForPassword = @{
+        PSAvoidUsingPlainTextForPassword               = @{
             Enable = $true
         }
 
@@ -42,23 +42,23 @@
             Enable = $true
         }
 
-        PSAvoidUsingUsernameAndPasswordParams = @{
+        PSAvoidUsingUsernameAndPasswordParams          = @{
             Enable = $true
         }
 
-        PSAvoidUsingComputerNameHardcoded = @{
+        PSAvoidUsingComputerNameHardcoded              = @{
             Enable = $true
         }
 
-        PSAvoidUsingAllowUnencryptedAuthentication = @{
+        PSAvoidUsingAllowUnencryptedAuthentication     = @{
             Enable = $true
         }
 
-        PSAvoidUsingBrokenHashAlgorithms = @{
+        PSAvoidUsingBrokenHashAlgorithms               = @{
             Enable = $true
         }
 
-        PSAvoidUsingWMICmdlet = @{
+        PSAvoidUsingWMICmdlet                          = @{
             Enable = $true
         }
 
@@ -66,47 +66,47 @@
         # PowerShell best practices
         # -------------------------------------------------
 
-        PSUseApprovedVerbs = @{
+        PSUseApprovedVerbs                             = @{
             Enable = $true
         }
 
-        PSUseDeclaredVarsMoreThanAssignments = @{
+        PSUseDeclaredVarsMoreThanAssignments           = @{
             Enable = $true
         }
 
-        PSAvoidUsingCmdletAliases = @{
+        PSAvoidUsingCmdletAliases                      = @{
             Enable = $true
         }
 
-        PSAvoidUsingEmptyCatchBlock = @{
+        PSAvoidUsingEmptyCatchBlock                    = @{
             Enable = $true
         }
 
-        PSAvoidUsingPositionalParameters = @{
+        PSAvoidUsingPositionalParameters               = @{
             Enable = $true
         }
 
-        PSAvoidGlobalVars = @{
+        PSAvoidGlobalVars                              = @{
             Enable = $true
         }
 
-        PSUseShouldProcessForStateChangingFunctions = @{
+        PSUseShouldProcessForStateChangingFunctions    = @{
             Enable = $true
         }
 
-        PSUseSupportsShouldProcess = @{
+        PSUseSupportsShouldProcess                     = @{
             Enable = $true
         }
 
-        PSUseOutputTypeCorrectly = @{
+        PSUseOutputTypeCorrectly                       = @{
             Enable = $true
         }
 
-        PSUsePSCredentialType = @{
+        PSUsePSCredentialType                          = @{
             Enable = $true
         }
 
-        PSAvoidUsingDeprecatedManifestFields = @{
+        PSAvoidUsingDeprecatedManifestFields           = @{
             Enable = $true
         }
 
@@ -114,7 +114,7 @@
         # Function naming
         # -------------------------------------------------
 
-        PSUseSingularNouns = @{
+        PSUseSingularNouns                             = @{
             Enable = $true
         }
 
@@ -122,47 +122,49 @@
         # Formatting
         # -------------------------------------------------
 
-        PSPlaceOpenBrace = @{
+        PSPlaceOpenBrace                               = @{
             Enable             = $true
             OnSameLine         = $true
             NewLineAfter       = $true
             IgnoreOneLineBlock = $true
         }
 
-        PSPlaceCloseBrace = @{
+        PSPlaceCloseBrace                              = @{
             Enable             = $true
             NewLineAfter       = $true
             IgnoreOneLineBlock = $true
             NoEmptyLineBefore  = $false
         }
 
-        PSUseConsistentIndentation = @{
+        PSUseConsistentIndentation                     = @{
             Enable              = $true
             Kind                = 'space'
             IndentationSize     = 4
             PipelineIndentation = 'IncreaseIndentationForFirstPipeline'
         }
 
-        PSUseConsistentWhitespace = @{
-            Enable          = $true
-            CheckInnerBrace = $true
-            CheckOpenBrace  = $true
-            CheckOpenParen  = $true
-            CheckOperator   = $true
-            CheckPipe       = $true
-            CheckSeparator  = $true
+        PSUseConsistentWhitespace                      = @{
+            Enable                                  = $true
+            CheckInnerBrace                         = $true
+            CheckOpenBrace                          = $true
+            CheckOpenParen                          = $true
+            CheckOperator                           = $true
+            CheckPipe                               = $true
+            CheckSeparator                          = $true
+            # Aligned hashtable assignments are required by PSAlignAssignmentStatement.
+            IgnoreAssignmentOperatorInsideHashTable = $true
         }
 
-        PSAlignAssignmentStatement = @{
+        PSAlignAssignmentStatement                     = @{
             Enable         = $true
             CheckHashtable = $true
         }
 
-        PSUseCorrectCasing = @{
+        PSUseCorrectCasing                             = @{
             Enable = $true
         }
 
-        PSAvoidTrailingWhitespace = @{
+        PSAvoidTrailingWhitespace                      = @{
             Enable = $true
         }
 
@@ -170,11 +172,11 @@
         # Maintainability
         # -------------------------------------------------
 
-        PSUseConsistentLineEndings = @{
+        PSUseConsistentLineEndings                     = @{
             Enable = $true
         }
 
-        PSAvoidLongLines = @{
+        PSAvoidLongLines                               = @{
             Enable            = $true
             MaximumLineLength = 120
         }

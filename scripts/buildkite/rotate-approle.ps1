@@ -1,11 +1,11 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 
 Set-StrictMode -Version Latest
 
 . "$PSScriptRoot/pipeline.ps1"
 . "$PSScriptRoot/secrets.ps1"
 
-function Rotate-BuildkiteAppRoleSecret {
+function Update-BuildkiteAppRoleSecret {
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)]
@@ -150,9 +150,9 @@ function Rotate-BuildkiteAppRoleSecret {
         }
 
         if (-not $PSCmdlet.ShouldProcess(
-            "$namespace/$RoleName",
-            "Rotate Buildkite secret $secretIdKey"
-        )) {
+                "$namespace/$RoleName",
+                "Rotate Buildkite secret $secretIdKey"
+            )) {
             return
         }
 
@@ -217,8 +217,8 @@ function Rotate-BuildkiteAppRoleSecret {
                 -Method POST `
                 -Uri "$($Session.Address)/v1/auth/$AuthMount/login" `
                 -Headers @{
-                    'X-Vault-Namespace' = $namespace
-                } `
+                'X-Vault-Namespace' = $namespace
+            } `
                 -ContentType 'application/json' `
                 -Body (@{
                     role_id   = $roleId
@@ -252,9 +252,9 @@ function Rotate-BuildkiteAppRoleSecret {
                         -Method POST `
                         -Uri "$($Session.Address)/v1/auth/token/revoke-self" `
                         -Headers @{
-                            'X-Vault-Token'     = $testToken
-                            'X-Vault-Namespace' = $namespace
-                        } `
+                        'X-Vault-Token'     = $testToken
+                        'X-Vault-Namespace' = $namespace
+                    } `
                         -ContentType 'application/json' `
                         -Body '{}' `
                         -TimeoutSec 30 `
@@ -299,15 +299,15 @@ function Rotate-BuildkiteAppRoleSecret {
         # Return non-sensitive rotation metadata.
 
         return [pscustomobject]@{
-            Provider      = $Provider
-            Environment   = $Environment
-            Namespace     = $namespace
-            RoleName      = $RoleName
-            RoleIdKey     = $roleIdKey
-            SecretIdKey   = $secretIdKey
-            RotatedAt     = [DateTime]::UtcNow.ToString('o')
-            SecretIdTtl   = $secretResponse.data.secret_id_ttl
-            Rotated       = $true
+            Provider    = $Provider
+            Environment = $Environment
+            Namespace   = $namespace
+            RoleName    = $RoleName
+            RoleIdKey   = $roleIdKey
+            SecretIdKey = $secretIdKey
+            RotatedAt   = [DateTime]::UtcNow.ToString('o')
+            SecretIdTtl = $secretResponse.data.secret_id_ttl
+            Rotated     = $true
         }
     }
     catch {

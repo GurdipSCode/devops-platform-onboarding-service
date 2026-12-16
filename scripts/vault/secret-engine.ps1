@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 
 Set-StrictMode -Version Latest
 
@@ -95,9 +95,9 @@ function Initialize-VaultSecretsEngine {
         } | ConvertTo-Json -Depth 10 -Compress
 
         if ($PSCmdlet.ShouldProcess(
-            "$Namespace/$MountPath",
-            'Enable KV v2 secrets engine'
-        )) {
+                "$Namespace/$MountPath",
+                'Enable KV v2 secrets engine'
+            )) {
             try {
                 Invoke-RestMethod `
                     -Method POST `
@@ -165,9 +165,9 @@ function Initialize-VaultSecretsEngine {
     } | ConvertTo-Json -Compress
 
     if ($PSCmdlet.ShouldProcess(
-        "$Namespace/$MountPath",
-        'Configure KV version retention and mandatory CAS'
-    )) {
+            "$Namespace/$MountPath",
+            'Configure KV version retention and mandatory CAS'
+        )) {
         try {
             Invoke-RestMethod `
                 -Method POST `

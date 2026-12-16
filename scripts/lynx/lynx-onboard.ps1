@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 
 Set-StrictMode -Version Latest
 
@@ -73,13 +73,13 @@ function Get-LynxVaultSecret {
         -Method GET `
         -Uri "$($Session.Address)/v1/kv/data/$Path" `
         -Headers @{
-            'X-Vault-Token'     = $Session.Token
-            'X-Vault-Namespace' = $Namespace
-        } `
+        'X-Vault-Token'     = $Session.Token
+        'X-Vault-Namespace' = $Namespace
+    } `
         -Allow404:$Allow404
 }
 
-function Get-LynxResources {
+function Get-LynxResource {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
@@ -164,6 +164,11 @@ function Get-LynxResources {
 }
 
 function New-LynxBackendPassword {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Only generates a value in memory; no system state is changed.'
+    )]
+    param()
 
     $bytes = [byte[]]::new(36)
 
@@ -179,7 +184,7 @@ function New-LynxBackendPassword {
     }
 }
 
-function Assert-LynxSecretFields {
+function Assert-LynxSecretField {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
@@ -277,7 +282,7 @@ function Initialize-LynxBackend {
             -Namespace $SourceNamespace `
             -Path 'platform/lynx/config'
 
-        Assert-LynxSecretFields `
+        Assert-LynxSecretField `
             -Secret $config `
             -Fields @('api_url', 'backend_url') `
             -Location "$SourceNamespace/kv/platform/lynx/config"
@@ -317,7 +322,7 @@ function Initialize-LynxBackend {
             -Namespace $SourceNamespace `
             -Path 'platform/lynx/api-key'
 
-        Assert-LynxSecretFields `
+        Assert-LynxSecretField `
             -Secret $source `
             -Fields @($LynxKeyField) `
             -Location "$SourceNamespace/kv/platform/lynx/api-key"
@@ -325,7 +330,7 @@ function Initialize-LynxBackend {
         $lynxHeaders = @{
             'x-api-key' = [string](
                 $source.data.data.PSObject.Properties[
-                    $LynxKeyField
+                $LynxKeyField
                 ].Value
             )
         }
@@ -333,7 +338,7 @@ function Initialize-LynxBackend {
         # Discover the Lynx team.
 
         $teams = @(
-            Get-LynxResources `
+            Get-LynxResource `
                 -ApiUrl $apiUrl `
                 -Headers $lynxHeaders `
                 -Path 'team' `
@@ -354,7 +359,7 @@ function Initialize-LynxBackend {
         # Discover the Lynx project.
 
         $projects = @(
-            Get-LynxResources `
+            Get-LynxResource `
                 -ApiUrl $apiUrl `
                 -Headers $lynxHeaders `
                 -Path 'project' `
@@ -381,7 +386,7 @@ function Initialize-LynxBackend {
             }
 
             $existingEnvironment = @(
-                Get-LynxResources `
+                Get-LynxResource `
                     -ApiUrl $apiUrl `
                     -Headers $lynxHeaders `
                     -Path "project/$($project.id)/environment" `
@@ -425,17 +430,17 @@ function Initialize-LynxBackend {
 
         if ($stored) {
 
-            Assert-LynxSecretFields `
+            Assert-LynxSecretField `
                 -Secret $stored `
                 -Fields @(
-                    'username'
-                    'password'
-                    'address'
-                    'lock_address'
-                    'unlock_address'
-                    'project_slug'
-                    'team_slug'
-                ) `
+                'username'
+                'password'
+                'address'
+                'lock_address'
+                'unlock_address'
+                'project_slug'
+                'team_slug'
+            ) `
                 -Location "$namespace/kv/backend"
 
             $data = $stored.data.data
@@ -493,9 +498,9 @@ function Initialize-LynxBackend {
         # No persistent writes occur before approval.
 
         if (-not $PSCmdlet.ShouldProcess(
-            "$TeamSlug/$Provider/$Environment",
-            'Reconcile Lynx backend and Vault credentials'
-        )) {
+                "$TeamSlug/$Provider/$Environment",
+                'Reconcile Lynx backend and Vault credentials'
+            )) {
             return
         }
 
@@ -508,11 +513,11 @@ function Initialize-LynxBackend {
                 -Uri "$apiUrl/team" `
                 -Headers $lynxHeaders `
                 -Body @{
-                    name        = $TeamName
-                    slug        = $TeamSlug
-                    description = "OpenTofu state owner: $TeamName"
-                    members     = @()
-                }
+                name        = $TeamName
+                slug        = $TeamSlug
+                description = "OpenTofu state owner: $TeamName"
+                members     = @()
+            }
 
             Write-Host "Created Lynx team: $TeamSlug"
         }
@@ -526,11 +531,11 @@ function Initialize-LynxBackend {
                 -Uri "$apiUrl/project" `
                 -Headers $lynxHeaders `
                 -Body @{
-                    name        = $Provider
-                    slug        = $Provider
-                    description = "OpenTofu state for $Provider"
-                    team_id     = $team.id
-                }
+                name        = $Provider
+                slug        = $Provider
+                description = "OpenTofu state for $Provider"
+                team_id     = $team.id
+            }
 
             Write-Host "Created Lynx project: $Provider"
         }
@@ -573,11 +578,11 @@ function Initialize-LynxBackend {
                     -Uri "$vaultBase/kv/data/backend" `
                     -Headers $vaultHeaders `
                     -Body @{
-                        options = @{
-                            cas = $stored.data.metadata.version
-                        }
-                        data = $backendData
-                    } | Out-Null
+                    options = @{
+                        cas = $stored.data.metadata.version
+                    }
+                    data    = $backendData
+                } | Out-Null
 
                 Write-Host 'Reconciled legacy backend metadata.'
             }
@@ -610,11 +615,11 @@ function Initialize-LynxBackend {
                 -Uri "$vaultBase/kv/data/backend" `
                 -Headers $vaultHeaders `
                 -Body @{
-                    options = @{
-                        cas = 0
-                    }
-                    data = $backendData
-                } | Out-Null
+                options = @{
+                    cas = 0
+                }
+                data    = $backendData
+            } | Out-Null
 
             Write-Host "Created backend credentials in $namespace."
         }
@@ -635,11 +640,11 @@ function Initialize-LynxBackend {
                 -Uri "$apiUrl/project/$($project.id)/environment" `
                 -Headers $lynxHeaders `
                 -Body @{
-                    name     = $environmentName
-                    slug     = $Environment
-                    username = $username
-                    secret   = $password
-                } | Out-Null
+                name     = $environmentName
+                slug     = $Environment
+                username = $username
+                secret   = $password
+            } | Out-Null
 
             Write-Host "Created Lynx environment: $Environment"
         }

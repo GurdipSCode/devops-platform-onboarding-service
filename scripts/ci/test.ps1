@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 
 [CmdletBinding()]
 param(
@@ -106,10 +106,10 @@ $summaryReportPath = Join-Path `
 # Remove stale reports from previous executions.
 
 foreach ($report in @(
-    $testReportPath
-    $coverageReportPath
-    $summaryReportPath
-)) {
+        $testReportPath
+        $coverageReportPath
+        $summaryReportPath
+    )) {
 
     if (Test-Path -LiteralPath $report) {
         Remove-Item -LiteralPath $report -Force
@@ -377,23 +377,23 @@ $qualityGatePassed = (
 
 $summary = [ordered]@{
 
-    generatedAt = [DateTimeOffset]::UtcNow.ToString('o')
+    generatedAt     = [DateTimeOffset]::UtcNow.ToString('o')
 
-    pesterVersion = $pesterModule.Version.ToString()
+    pesterVersion   = $pesterModule.Version.ToString()
 
     durationSeconds = [Math]::Round(
         $stopwatch.Elapsed.TotalSeconds,
         2
     )
 
-    result = if ($qualityGatePassed) {
+    result          = if ($qualityGatePassed) {
         'Passed'
     }
     else {
         'Failed'
     }
 
-    tests = [ordered]@{
+    tests           = [ordered]@{
         files            = $testFiles.Count
         total            = $totalTests
         executed         = $executedTests
@@ -406,7 +406,7 @@ $summary = [ordered]@{
         qualityGate      = $testsPassed
     }
 
-    coverage = [ordered]@{
+    coverage        = [ordered]@{
         enabled          = -not $SkipCoverage
         minimumPercent   = $MinimumCoverage
         actualPercent    = $coveragePercent
@@ -416,7 +416,7 @@ $summary = [ordered]@{
         qualityGate      = $coveragePassed
     }
 
-    excludedTags = $ExcludeTags
+    excludedTags    = $ExcludeTags
 }
 
 $summary |

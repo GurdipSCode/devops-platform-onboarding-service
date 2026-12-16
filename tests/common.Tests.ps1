@@ -1,4 +1,4 @@
-#requires -Version 7.4
+﻿#requires -Version 7.4
 #requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.5.0' }
 
 BeforeAll {
@@ -303,8 +303,21 @@ Describe 'Get-ServiceNaming' -Tag 'Unit', 'Configuration' {
         @{ Provider = 'netlify' }
         @{ Provider = 'github' }
         @{ Provider = 'vault' }
-        @{ Provider = 'azure' }
+        @{ Provider = 'axiom' }
         @{ Provider = 'mondoo' }
+        @{ Provider = 'teamcity' }
+        @{ Provider = 'gns3' }
+        @{ Provider = 'buildkite' }
+        @{ Provider = 'ngrok' }
+        @{ Provider = 'kestra' }
+        @{ Provider = 'archestra' }
+        @{ Provider = 'argocd' }
+        @{ Provider = 'cloudflare' }
+        @{ Provider = 'portio' }
+        @{ Provider = 'idrac' }
+        @{ Provider = 'checkly' }
+        @{ Provider = 'onmanage' }
+        @{ Provider = 'lynx' }
     ) {
 
         $result = Get-ServiceNaming `
@@ -372,10 +385,10 @@ Describe 'Invoke-VaultApi' -Tag 'Unit', 'Vault' {
             -Times 1 `
             -ParameterFilter {
 
-                $Uri -eq (
-                    'https://vault.example.com/v1/sys/mounts'
-                )
-            }
+            $Uri -eq (
+                'https://vault.example.com/v1/sys/mounts'
+            )
+        }
     }
 
     It 'Supplies the Vault authentication token' {
@@ -392,8 +405,8 @@ Describe 'Invoke-VaultApi' -Tag 'Unit', 'Vault' {
             -Times 1 `
             -ParameterFilter {
 
-                $Headers['X-Vault-Token'] -eq 'unit-test-token'
-            }
+            $Headers['X-Vault-Token'] -eq 'unit-test-token'
+        }
     }
 
     It 'Supplies the target Vault namespace' {
@@ -410,10 +423,10 @@ Describe 'Invoke-VaultApi' -Tag 'Unit', 'Vault' {
             -Times 1 `
             -ParameterFilter {
 
-                $Headers['X-Vault-Namespace'] -eq (
-                    'DevOps/opentofu-services/octopus/prd'
-                )
-            }
+            $Headers['X-Vault-Namespace'] -eq (
+                'DevOps/opentofu-services/octopus/prd'
+            )
+        }
     }
 
     It 'Does not send requests outside the namespace boundary' {
@@ -462,7 +475,7 @@ Describe 'Get-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
 
             return @{
                 data = @{
-                    data = @{
+                    data     = @{
                         DEPLOY_ENV  = 'prd'
                         OCTOPUS_URL = 'https://octopus.example.com'
                         TF_VAR_FILE = 'environments/prd.tfvars'
@@ -520,9 +533,9 @@ Describe 'Get-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
             -Times 1 `
             -ParameterFilter {
 
-                $Method -eq 'GET' -and
-                $Path -eq 'kv/data/config'
-            }
+            $Method -eq 'GET' -and
+            $Path -eq 'kv/data/config'
+        }
     }
 
     It 'Uses the correct provider credential path' {
@@ -539,8 +552,8 @@ Describe 'Get-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
             -Times 1 `
             -ParameterFilter {
 
-                $Path -eq 'kv/data/providers/octopus'
-            }
+            $Path -eq 'kv/data/providers/octopus'
+        }
     }
 }
 
@@ -548,7 +561,7 @@ Describe 'Get-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
 # Vault KV metadata
 # =========================================================
 
-Describe 'Get-VaultKvMetadata' -Tag 'Unit', 'Vault', 'KV' {
+Describe 'Get-VaultKvMetadatum' -Tag 'Unit', 'Vault', 'KV' {
 
     BeforeEach {
 
@@ -567,7 +580,7 @@ Describe 'Get-VaultKvMetadata' -Tag 'Unit', 'Vault', 'KV' {
 
     It 'Uses the KV v2 metadata endpoint' {
 
-        Get-VaultKvMetadata `
+        Get-VaultKvMetadatum `
             -Session $script:TestSession `
             -Namespace $script:TestNamespace `
             -MountPath 'kv' `
@@ -579,9 +592,9 @@ Describe 'Get-VaultKvMetadata' -Tag 'Unit', 'Vault', 'KV' {
             -Times 1 `
             -ParameterFilter {
 
-                $Method -eq 'GET' -and
-                $Path -eq 'kv/metadata/config'
-            }
+            $Method -eq 'GET' -and
+            $Path -eq 'kv/metadata/config'
+        }
     }
 }
 
@@ -611,8 +624,8 @@ Describe 'Set-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
             -MountPath 'kv' `
             -Path 'config' `
             -Data @{
-                DEPLOY_ENV = 'prd'
-            } `
+            DEPLOY_ENV = 'prd'
+        } `
             -Cas 3 `
             -Confirm:$false |
             Out-Null
@@ -622,9 +635,9 @@ Describe 'Set-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
             -Times 1 `
             -ParameterFilter {
 
-                $Method -eq 'POST' -and
-                $Path -eq 'kv/data/config'
-            }
+            $Method -eq 'POST' -and
+            $Path -eq 'kv/data/config'
+        }
     }
 
     It 'Includes the expected CAS version' {
@@ -635,8 +648,8 @@ Describe 'Set-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
             -MountPath 'kv' `
             -Path 'config' `
             -Data @{
-                DEPLOY_ENV = 'prd'
-            } `
+            DEPLOY_ENV = 'prd'
+        } `
             -Cas 3 `
             -Confirm:$false |
             Out-Null
@@ -646,8 +659,8 @@ Describe 'Set-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
             -Times 1 `
             -ParameterFilter {
 
-                $Body.options.cas -eq 3
-            }
+            $Body.options.cas -eq 3
+        }
     }
 
     It 'Includes the expected configuration data' {
@@ -658,8 +671,8 @@ Describe 'Set-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
             -MountPath 'kv' `
             -Path 'config' `
             -Data @{
-                DEPLOY_ENV = 'prd'
-            } `
+            DEPLOY_ENV = 'prd'
+        } `
             -Cas 3 `
             -Confirm:$false |
             Out-Null
@@ -669,8 +682,8 @@ Describe 'Set-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
             -Times 1 `
             -ParameterFilter {
 
-                $Body.data.DEPLOY_ENV -eq 'prd'
-            }
+            $Body.data.DEPLOY_ENV -eq 'prd'
+        }
     }
 
     It 'Does not write secrets when WhatIf is enabled' {
@@ -681,8 +694,8 @@ Describe 'Set-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
             -MountPath 'kv' `
             -Path 'config' `
             -Data @{
-                DEPLOY_ENV = 'prd'
-            } `
+            DEPLOY_ENV = 'prd'
+        } `
             -Cas 3 `
             -WhatIf |
             Out-Null
@@ -706,8 +719,8 @@ Describe 'Set-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
                 -MountPath 'kv' `
                 -Path 'config' `
                 -Data @{
-                    DEPLOY_ENV = 'prd'
-                } `
+                DEPLOY_ENV = 'prd'
+            } `
                 -Cas 3 `
                 -Confirm:$false
 
@@ -745,9 +758,9 @@ Describe 'New-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
             -MountPath 'kv' `
             -Path 'backend' `
             -Data @{
-                username = 'unit-test-user'
-                password = 'unit-test-password'
-            } |
+            username = 'unit-test-user'
+            password = 'unit-test-password'
+        } |
             Out-Null
 
         Should -Invoke Set-VaultKvSecret `
@@ -755,8 +768,8 @@ Describe 'New-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
             -Times 1 `
             -ParameterFilter {
 
-                $Cas -eq 0
-            }
+            $Cas -eq 0
+        }
     }
 
     It 'Uses the requested destination path' {
@@ -767,8 +780,8 @@ Describe 'New-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
             -MountPath 'kv' `
             -Path 'providers/octopus' `
             -Data @{
-                api_key = 'unit-test-key'
-            } |
+            api_key = 'unit-test-key'
+        } |
             Out-Null
 
         Should -Invoke Set-VaultKvSecret `
@@ -776,8 +789,8 @@ Describe 'New-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
             -Times 1 `
             -ParameterFilter {
 
-                $Path -eq 'providers/octopus'
-            }
+            $Path -eq 'providers/octopus'
+        }
     }
 }
 
@@ -785,20 +798,20 @@ Describe 'New-VaultKvSecret' -Tag 'Unit', 'Vault', 'KV' {
 # Required Vault secret fields
 # =========================================================
 
-Describe 'Assert-VaultKvFields' -Tag 'Unit', 'Vault' {
+Describe 'Assert-VaultKvField' -Tag 'Unit', 'Vault' {
 
     It 'Accepts a secret containing all required fields' {
 
         {
-            Assert-VaultKvFields `
+            Assert-VaultKvField `
                 -Data @{
-                    username = 'unit-test-user'
-                    password = 'unit-test-password'
-                } `
+                username = 'unit-test-user'
+                password = 'unit-test-password'
+            } `
                 -Fields @(
-                    'username'
-                    'password'
-                )
+                'username'
+                'password'
+            )
 
         } | Should -Not -Throw
     }
@@ -806,14 +819,14 @@ Describe 'Assert-VaultKvFields' -Tag 'Unit', 'Vault' {
     It 'Rejects a missing required field' {
 
         {
-            Assert-VaultKvFields `
+            Assert-VaultKvField `
                 -Data @{
-                    username = 'unit-test-user'
-                } `
+                username = 'unit-test-user'
+            } `
                 -Fields @(
-                    'username'
-                    'password'
-                )
+                'username'
+                'password'
+            )
 
         } | Should -Throw
     }
@@ -821,15 +834,15 @@ Describe 'Assert-VaultKvFields' -Tag 'Unit', 'Vault' {
     It 'Rejects an empty required field' {
 
         {
-            Assert-VaultKvFields `
+            Assert-VaultKvField `
                 -Data @{
-                    username = 'unit-test-user'
-                    password = ''
-                } `
+                username = 'unit-test-user'
+                password = ''
+            } `
                 -Fields @(
-                    'username'
-                    'password'
-                )
+                'username'
+                'password'
+            )
 
         } | Should -Throw
     }
@@ -837,15 +850,15 @@ Describe 'Assert-VaultKvFields' -Tag 'Unit', 'Vault' {
     It 'Rejects a whitespace-only required field' {
 
         {
-            Assert-VaultKvFields `
+            Assert-VaultKvField `
                 -Data @{
-                    username = 'unit-test-user'
-                    password = '   '
-                } `
+                username = 'unit-test-user'
+                password = '   '
+            } `
                 -Fields @(
-                    'username'
-                    'password'
-                )
+                'username'
+                'password'
+            )
 
         } | Should -Throw
     }

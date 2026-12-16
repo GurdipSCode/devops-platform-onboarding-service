@@ -1,40 +1,34 @@
-# ============================================================
-# OpenTofu Deployment Policy
-# Policy name: opentofu-deployment
-# Scope: Provider environment namespace
-# ============================================================
-
-# ------------------------------------------------------------
-# Runtime environment configuration
-# ------------------------------------------------------------
+# Read environment configuration
 
 path "kv/data/config" {
   capabilities = ["read"]
 }
 
-# ------------------------------------------------------------
-# Lynx remote state backend credentials
-# ------------------------------------------------------------
+# Read OpenTofu backend credentials
 
 path "kv/data/backend" {
   capabilities = ["read"]
 }
 
-# ------------------------------------------------------------
-# Provider-specific credentials
-# ------------------------------------------------------------
+# Read provider credentials
 
 path "kv/data/providers/__PROVIDER__" {
   capabilities = ["read"]
 }
 
-# ------------------------------------------------------------
-# Token lifecycle
-# ------------------------------------------------------------
+# Read provider environment variable mappings
+
+path "kv/data/mappings" {
+  capabilities = ["read"]
+}
+
+# Inspect current token
 
 path "auth/token/lookup-self" {
   capabilities = ["read"]
 }
+
+# Revoke current token
 
 path "auth/token/revoke-self" {
   capabilities = ["update"]

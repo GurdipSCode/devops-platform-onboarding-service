@@ -1,4 +1,4 @@
-#requires -Version 7.4
+﻿#requires -Version 7.4
 
 [CmdletBinding(DefaultParameterSetName = 'DryRun')]
 param(
@@ -68,7 +68,7 @@ $InformationPreference = 'SilentlyContinue'
 $VerbosePreference = 'SilentlyContinue'
 $DebugPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
-Write-Verbose '[DEBUG] All imports completed' 
+Write-Verbose '[DEBUG] All imports completed'
 
 # ============================================================
 # Bootstrap configuration
@@ -84,7 +84,8 @@ $roleIdKey = 'devops_terraform_services_onboarding_roleid'
 
 $secretIdKey = 'devops_terraform_services_onboarding_secretid'
 
-$isDryRun = -not $Apply.IsPresent
+# DryRun and Apply are mutually exclusive parameter sets; DryRun is the default.
+$isDryRun = $DryRun.IsPresent -or -not $Apply.IsPresent
 
 $vaultSession = $null
 $buildkiteToken = $null
@@ -286,45 +287,53 @@ try {
     if (-not $mountMap.Contains('kv/')) {
         Invoke-VaultApi -Session $vaultSession -Namespace $VaultNamespace `
             -Method POST -Path 'sys/mounts/kv' -Body @{
-                type = 'kv'; options = @{ version = '2' }
-                description = 'Platform secrets'
-            } | Out-Null
+            type = 'kv'; options = @{ version = '2' }
+            description = 'Platform secrets'
+        } | Out-Null
         Write-Verbose 'Created KV v2 mount: kv/'
-    } elseif ($mountMap['kv/'].type -ne 'kv' -or [string]$mountMap['kv/'].options.version -ne '2') {
+    }
+    elseif ($mountMap['kv/'].type -ne 'kv' -or [string]$mountMap['kv/'].options.version -ne '2') {
         throw 'Existing kv/ mount is not KV v2. Refusing to modify it.'
     }
 
     $lynxConfiguration = Get-VaultKvSecret -Session $vaultSession `
         -Namespace $VaultNamespace -MountPath 'kv' -Path 'platform/lynx/config' -Allow404
     if ($null -eq $lynxConfiguration) {
-        if ($null -ne (Get-VaultKvMetadata -Session $vaultSession -Namespace $VaultNamespace -Path 'platform/lynx/config' -Allow404)) {
+        $lynxMetadata = Get-VaultKvMetadatum -Session $vaultSession -Namespace $VaultNamespace `
+            -Path 'platform/lynx/config' -Allow404
+        if ($null -ne $lynxMetadata) {
             throw 'Lynx configuration has existing metadata but no readable current version. Restore it manually.'
         }
         Assert-HttpsUri -Uri $LynxApiUrl
         Assert-HttpsUri -Uri $LynxBackendUrl
         New-VaultKvSecret -Session $vaultSession -Namespace $VaultNamespace `
             -Path 'platform/lynx/config' -Data @{
-                api_url = $LynxApiUrl.TrimEnd('/')
-                backend_url = $LynxBackendUrl.TrimEnd('/')
-            } -Confirm:$false | Out-Null
+            api_url     = $LynxApiUrl.TrimEnd('/')
+            backend_url = $LynxBackendUrl.TrimEnd('/')
+        } -Confirm:$false | Out-Null
         Write-Verbose 'Created platform/lynx/config'
         $lynxConfiguration = Get-VaultKvSecret -Session $vaultSession `
             -Namespace $VaultNamespace -Path 'platform/lynx/config'
     }
-    Assert-VaultKvFields -Data $lynxConfiguration.Data -Fields @('api_url','backend_url')
+    Assert-VaultKvField -Data $lynxConfiguration.Data -Fields @('api_url', 'backend_url')
     Assert-HttpsUri -Uri $lynxConfiguration.Data.api_url
     Assert-HttpsUri -Uri $lynxConfiguration.Data.backend_url
 
     foreach ($entry in @(
-        @{ Path = 'platform/lynx/api-key'; EnvironmentVariable = 'LYNX_API_KEY' }
-        @{ Path = 'platform/buildkite/api-token'; EnvironmentVariable = 'BUILDKITE_API_TOKEN' }
-    )) {
+            @{ Path = 'platform/lynx/api-key'; EnvironmentVariable = 'LYNX_API_KEY' }
+            @{ Path = 'platform/buildkite/api-token'; EnvironmentVariable = 'BUILDKITE_API_TOKEN' }
+        )) {
         $existing = Get-VaultKvSecret -Session $vaultSession -Namespace $VaultNamespace `
             -Path $entry.Path -Allow404
         $needsCreate = $null -eq $existing
         if ($needsCreate) {
-            if ($null -ne (Get-VaultKvMetadata -Session $vaultSession -Namespace $VaultNamespace -Path $entry.Path -Allow404)) {
-                throw "Secret $($entry.Path) has existing metadata but no readable current version. Restore it manually."
+            $entryMetadata = Get-VaultKvMetadatum -Session $vaultSession -Namespace $VaultNamespace `
+                -Path $entry.Path -Allow404
+            if ($null -ne $entryMetadata) {
+                throw (
+                    "Secret $($entry.Path) has existing metadata but no readable current version. " +
+                    'Restore it manually.'
+                )
             }
         }
 
@@ -341,7 +350,10 @@ try {
                 }
                 $plainValue = [Environment]::GetEnvironmentVariable($entry.EnvironmentVariable, 'Process')
                 if ([string]::IsNullOrWhiteSpace($plainValue)) {
-                    throw "Missing environment variable $($entry.EnvironmentVariable), required to create or repair $($entry.Path)."
+                    throw (
+                        "Missing environment variable $($entry.EnvironmentVariable), " +
+                        "required to create or repair $($entry.Path)."
+                    )
                 }
                 $updatedData['value'] = $plainValue
                 $cas = if ($needsCreate) { 0 } else { [int]$existing.Version }
@@ -352,18 +364,21 @@ try {
                     -Path $entry.Path -Data $updatedData -Cas $cas -Confirm:$false | Out-Null
                 if ($needsCreate) {
                     Write-Verbose "Created $($entry.Path)"
-                } else {
+                }
+                else {
                     Write-Verbose "Repaired $($entry.Path)"
                 }
-            } finally {
+            }
+            finally {
                 $plainValue = $null
                 $updatedData.Clear()
             }
             $existing = Get-VaultKvSecret -Session $vaultSession -Namespace $VaultNamespace -Path $entry.Path
-        } else {
+        }
+        else {
             Write-Verbose "Reusing $($entry.Path)"
         }
-        Assert-VaultKvFields -Data $existing.Data -Fields @('value')
+        Assert-VaultKvField -Data $existing.Data -Fields @('value')
         $existing = $null
     }
 
@@ -380,9 +395,9 @@ try {
     $pipeline = Invoke-BuildkiteApi `
         -Method GET `
         -Path (
-            "organizations/$BuildkiteOrganisation/" +
-            "pipelines/$PipelineSlug"
-        ) `
+        "organizations/$BuildkiteOrganisation/" +
+        "pipelines/$PipelineSlug"
+    ) `
         -Token $buildkiteToken
 
     if ($null -eq $pipeline) {
@@ -448,9 +463,9 @@ try {
             -Method POST `
             -Path "sys/auth/$AuthMount" `
             -Body @{
-                type        = 'approle'
-                description = 'Platform onboarding authentication'
-            } |
+            type        = 'approle'
+            description = 'Platform onboarding authentication'
+        } |
             Out-Null
 
         Write-Verbose 'AppRole authentication enabled.'
@@ -487,8 +502,8 @@ try {
             -Method PUT `
             -Path "sys/policies/acl/$PolicyName" `
             -Body @{
-                policy = $policyContent
-            } |
+            policy = $policyContent
+        } |
             Out-Null
 
         Write-Verbose 'Onboarding ACL policy created.'
@@ -531,17 +546,17 @@ try {
         -Allow404
 
     $roleConfiguration = @{
-        bind_secret_id         = $true
-        token_policies         = @($PolicyName)
-        token_ttl              = $TokenTtl
-        token_max_ttl          = $TokenMaxTtl
-        token_explicit_max_ttl = $TokenMaxTtl
-        token_num_uses         = 0
-        token_type             = 'service'
+        bind_secret_id          = $true
+        token_policies          = @($PolicyName)
+        token_ttl               = $TokenTtl
+        token_max_ttl           = $TokenMaxTtl
+        token_explicit_max_ttl  = $TokenMaxTtl
+        token_num_uses          = 0
+        token_type              = 'service'
         token_no_default_policy = $false
-        token_period           = 0
-        secret_id_ttl          = $SecretIdTtl
-        secret_id_num_uses     = 0
+        token_period            = 0
+        secret_id_ttl           = $SecretIdTtl
+        secret_id_num_uses      = 0
     }
 
     if ($null -eq $existingRole) {
@@ -614,14 +629,14 @@ try {
         -Method POST `
         -Path "$rolePath/secret-id" `
         -Body @{
-            metadata = (
-                @{
-                    purpose  = 'platform-onboarding'
-                    pipeline = $PipelineSlug
-                } |
-                    ConvertTo-Json -Compress
-            )
-        }
+        metadata = (
+            @{
+                purpose  = 'platform-onboarding'
+                pipeline = $PipelineSlug
+            } |
+                ConvertTo-Json -Compress
+        )
+    }
 
     $secretId = [string]$generatedSecret.data.secret_id
 
@@ -653,12 +668,12 @@ try {
 
         $loginResponse = Invoke-RestMethod `
             -Uri (
-                "$($vaultSession.Address)/v1/auth/$AuthMount/login"
-            ) `
+            "$($vaultSession.Address)/v1/auth/$AuthMount/login"
+        ) `
             -Method POST `
             -Headers @{
-                'X-Vault-Namespace' = $VaultNamespace
-            } `
+            'X-Vault-Namespace' = $VaultNamespace
+        } `
             -ContentType 'application/json' `
             -Body $loginBody `
             -MaximumRedirection 0 `
@@ -827,12 +842,12 @@ finally {
                 -Namespace $VaultNamespace `
                 -Method POST `
                 -Path (
-                    "auth/$AuthMount/role/$RoleName/" +
-                    'secret-id-accessor/destroy'
-                ) `
+                "auth/$AuthMount/role/$RoleName/" +
+                'secret-id-accessor/destroy'
+            ) `
                 -Body @{
-                    secret_id_accessor = $secretIdAccessor
-                } |
+                secret_id_accessor = $secretIdAccessor
+            } |
                 Out-Null
 
         }
@@ -856,7 +871,6 @@ finally {
     $testSessionToken = $null
     $generatedSecret = $null
     $loginResponse = $null
-    $lynxCredential = $null
 
     if ($null -ne $testSession) {
         $testSession.Token = $null

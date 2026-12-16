@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 
 Set-StrictMode -Version Latest
 
@@ -135,9 +135,9 @@ function Set-VaultPolicy {
     } | ConvertTo-Json -Compress
 
     if ($PSCmdlet.ShouldProcess(
-        "$Namespace/$PolicyName",
-        $action
-    )) {
+            "$Namespace/$PolicyName",
+            $action
+        )) {
         try {
             Invoke-RestMethod `
                 -Method PUT `
@@ -157,7 +157,7 @@ function Set-VaultPolicy {
     }
 }
 
-function Initialize-VaultServicePolicies {
+function Initialize-VaultServicePolicy {
     [CmdletBinding(SupportsShouldProcess)]
     param(
         [Parameter(Mandatory)]
@@ -186,9 +186,9 @@ function Initialize-VaultServicePolicies {
         'configuration-sync.hcl'
 
     foreach ($path in @(
-        $deploymentPolicy
-        $configurationPolicy
-    )) {
+            $deploymentPolicy
+            $configurationPolicy
+        )) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
             throw "Required policy template not found: $path"
         }
@@ -202,8 +202,8 @@ function Initialize-VaultServicePolicies {
         -PolicyName 'opentofu-deployment' `
         -PolicyPath $deploymentPolicy `
         -TemplateVariables @{
-            PROVIDER = $Provider
-        } `
+        PROVIDER = $Provider
+    } `
         -WhatIf:$WhatIfPreference
 
     # Environment configuration synchronisation policy.

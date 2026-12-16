@@ -1,4 +1,4 @@
-#requires -Version 7.2
+﻿#requires -Version 7.2
 
 [CmdletBinding()]
 param(
@@ -143,11 +143,11 @@ foreach ($file in $files) {
             $totalErrors++
 
             $result = [pscustomobject]@{
-                File      = $relativePath
-                Line      = $parseError.Extent.StartLineNumber
-                Column    = $parseError.Extent.StartColumnNumber
-                ErrorId   = $parseError.ErrorId
-                Message   = $parseError.Message
+                File    = $relativePath
+                Line    = $parseError.Extent.StartLineNumber
+                Column  = $parseError.Extent.StartColumnNumber
+                ErrorId = $parseError.ErrorId
+                Message = $parseError.Message
             }
 
             $validationErrors.Add($result)
