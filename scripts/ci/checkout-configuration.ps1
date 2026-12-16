@@ -2,15 +2,11 @@
 
 [CmdletBinding()]
 param(
-    [string]$Repository = (
-'$Repository = https://github.com/GurdipSCode/platform-buildkite-environment.git'
-),
+    [string]$Repository = 'https://github.com/GurdipSCode/platform-buildkite-environment.git',
 
     [string]$Branch = 'main',
 
-    [string]$DestinationPath = (
-Join-Path $PSScriptRoot '../../.runtime/environment-config'
-),
+    [string]$DestinationPath = (Join-Path $PSScriptRoot '../../.runtime/environment-config'),
 
     [string]$Commit,
 
@@ -21,269 +17,154 @@ Join-Path $PSScriptRoot '../../.runtime/environment-config'
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
 
-# Approved configuration repository.
-
-$approvedRepository = (
-'https://github.com/GurdipSCode/platform-environment-config.git'
-)
+$approvedRepository = 'https://github.com/GurdipSCode/platform-buildkite-environment.git'
 
 if ($Repository -cne $approvedRepository) {
     throw "Unapproved configuration repository. Expected: $approvedRepository"
 }
 
 if ($Branch -cne 'main') {
-    throw 'Only the main configuration branch is permitted.'
+    throw 'Only the main branch of the configuration repository is approved.'
 }
 
 if ($RecordCommit -and $UseRecordedCommit) {
     throw 'RecordCommit and UseRecordedCommit cannot be used together.'
 }
 
-if ($UseRecordedCommit -and $Commit) {
+if ($UseRecordedCommit -and $PSBoundParameters.ContainsKey('Commit')) {
     throw 'Commit and UseRecordedCommit cannot be used together.'
 }
 
-# Validate required tooling.
-
-if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-    throw 'Git is not installed or is not available on PATH.'
+if (-not (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
+    throw 'Git is required.'
 }
 
 if ($RecordCommit -or $UseRecordedCommit) {
-
-    if ($env:BUILDKITE -ne 'true') {
-        throw 'Commit metadata requires a Buildkite build.'
+    if (-not (Get-Command buildkite-agent -CommandType Application -ErrorAction SilentlyContinue)) {
+        throw 'The Buildkite agent CLI is required.'
     }
 
-    if (
-    -not (
-    Get-Command buildkite-agent `
-                -ErrorAction SilentlyContinue
-    )
-    ) {
-        throw 'Buildkite agent CLI was not found.'
-    }
+    . "$PSScriptRoot/pipeline-common.ps1"
+    Assert-OnboardingBuild
 }
-
-# Retrieve the previously recorded configuration commit.
 
 if ($UseRecordedCommit) {
+    $Commit = [string](Get-OnboardingMetadata -Key 'environment-config-commit')
 
-    $metadata = @(
-        & buildkite-agent meta-data get environment-config-commit
-    )
-
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Unable to retrieve configuration commit metadata.'
+    if ([string]::IsNullOrWhiteSpace($Commit)) {
+        throw 'No configuration commit was recorded for this build.'
     }
 
-    if ($metadata.Count -ne 1) {
-        throw 'Invalid configuration commit metadata.'
-    }
-
-    $Commit = ([string]$metadata[0]).Trim()
+    $Commit = $Commit.Trim()
 }
 
-if ($Commit -and $Commit -cnotmatch '^[a-fA-F0-9]{40}$') {
-    throw 'Configuration commit must be a valid Git SHA.'
+if ($Commit -and $Commit -cnotmatch '^[a-f0-9]{40}$') {
+    throw 'Configuration commit must be a full 40-character lowercase Git SHA.'
 }
 
-# Resolve repository and destination paths.
-
-$repositoryRoot = (
-Resolve-Path -LiteralPath (
-Join-Path $PSScriptRoot '../..'
-)
-).Path
-
-$runtimeRoot = [IO.Path]::GetFullPath(
-        (Join-Path $repositoryRoot '.runtime')
+$expectedDestination = [IO.Path]::GetFullPath(
+        (Join-Path $PSScriptRoot '../../.runtime/environment-config')
 )
 
-$DestinationPath = [IO.Path]::GetFullPath(
-        $DestinationPath
-)
+$destination = [IO.Path]::GetFullPath($DestinationPath)
 
-$relativePath = [IO.Path]::GetRelativePath(
-        $runtimeRoot,
-        $DestinationPath
-)
-
-if (
-$relativePath -eq '.' -or
-        $relativePath -eq '..' -or
-        $relativePath -match '^\.\.[\\/]' -or
-        [IO.Path]::IsPathRooted($relativePath)
-) {
-    throw 'Configuration checkout must be inside .runtime.'
+$pathComparison = if ($IsWindows) {
+    [StringComparison]::OrdinalIgnoreCase
+} else {
+    [StringComparison]::Ordinal
 }
 
-# Prevent accidental overwriting of an existing checkout.
-
-if (Test-Path -LiteralPath $DestinationPath) {
-    throw (
-    "Configuration checkout already exists: " +
-            $DestinationPath
-    )
+if (-not [string]::Equals($destination, $expectedDestination, $pathComparison)) {
+    throw "Invalid configuration checkout path. Expected: $expectedDestination"
 }
 
-$parentDirectory = Split-Path `
-    -Path $DestinationPath `
-    -Parent
+if (Test-Path -LiteralPath $destination) {
+    throw "Configuration checkout already exists: $destination"
+}
 
-New-Item `
-    -Path $parentDirectory `
-    -ItemType Directory `
-    -Force |
-        Out-Null
+$runtimeDirectory = Split-Path -Parent $destination
 
-# Prevent interactive Git authentication prompts in CI.
+if (-not (Test-Path -LiteralPath $runtimeDirectory -PathType Container)) {
+    New-Item -ItemType Directory -Path $runtimeDirectory -Force | Out-Null
+}
 
-$previousGitPrompt = $env:GIT_TERMINAL_PROMPT
-$env:GIT_TERMINAL_PROMPT = '0'
+$oldTerminalPrompt = [Environment]::GetEnvironmentVariable('GIT_TERMINAL_PROMPT', 'Process')
 
 try {
+    $env:GIT_TERMINAL_PROMPT = '0'
 
-    Write-Host "Configuration repository: $Repository"
-    Write-Host "Configuration branch: $Branch"
-    Write-Host "Destination: $DestinationPath"
+    Write-Host 'Cloning central platform environment configuration...'
 
-    # Clone configuration repository using HTTPS.
-
-    & git clone `
-        --branch $Branch `
-        --single-branch `
-        --no-tags `
-        -- `
-        $Repository `
-        $DestinationPath
+    & git clone --branch $Branch --single-branch --no-tags -- $Repository $destination
 
     if ($LASTEXITCODE -ne 0) {
         throw 'Configuration clone failed.'
     }
 
-    # Resolve the configuration commit if none was supplied.
-
-    if (-not $Commit) {
-
-        $Commit = (
-        & git -C $DestinationPath rev-parse HEAD
-        )
+    if ([string]::IsNullOrWhiteSpace($Commit)) {
+        $resolvedCommit = & git -C $destination rev-parse HEAD
 
         if ($LASTEXITCODE -ne 0) {
-            throw 'Unable to resolve configuration commit.'
+            throw 'Unable to resolve the configuration commit.'
         }
 
-        $Commit = ([string]$Commit).Trim()
+        $Commit = ([string]$resolvedCommit).Trim()
     }
 
-    if ($Commit -cnotmatch '^[a-fA-F0-9]{40}$') {
+    if ($Commit -cnotmatch '^[a-f0-9]{40}$') {
         throw 'Invalid resolved configuration commit.'
     }
 
-    # Ensure the requested commit belongs to main.
-
-    & git -C $DestinationPath `
-        merge-base `
-        --is-ancestor `
-        $Commit `
-        "origin/$Branch"
+    & git -C $destination merge-base --is-ancestor $Commit "origin/$Branch"
 
     if ($LASTEXITCODE -ne 0) {
-        throw 'Configuration commit does not belong to main.'
+        throw 'Selected configuration commit is not an ancestor of origin/main.'
     }
 
-    # Checkout the exact configuration commit.
-
-    & git -C $DestinationPath `
-        checkout `
-        --detach `
-        $Commit
+    & git -C $destination checkout --detach $Commit
 
     if ($LASTEXITCODE -ne 0) {
-        throw 'Unable to checkout the configuration commit.'
+        throw 'Configuration checkout failed.'
     }
 
-    # Verify the checked-out commit.
+    $actualCommit = & git -C $destination rev-parse HEAD
 
-    $actualCommit = (
-    & git -C $DestinationPath rev-parse HEAD
-    )
-
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Unable to verify configuration commit.'
+    if ($LASTEXITCODE -ne 0 -or ([string]$actualCommit).Trim() -cne $Commit) {
+        throw 'Configuration checkout commit does not match the requested commit.'
     }
 
-    $actualCommit = ([string]$actualCommit).Trim()
+    foreach ($directory in @('providers', 'environments', 'schemas')) {
+        $requiredPath = Join-Path $destination $directory
 
-    if ($actualCommit -ine $Commit) {
-        throw 'Configuration commit verification failed.'
-    }
-
-    # Validate the expected repository structure.
-
-    $requiredDirectories = @(
-        'providers'
-        'environments'
-        'schemas'
-    )
-
-    foreach ($directory in $requiredDirectories) {
-
-        $path = Join-Path $DestinationPath $directory
-
-        if (
-        -not (
-        Test-Path `
-                    -LiteralPath $path `
-                    -PathType Container
-        )
-        ) {
-            throw "Missing configuration directory: $directory"
+        if (-not (Test-Path -LiteralPath $requiredPath -PathType Container)) {
+            throw "Configuration repository is missing directory: $directory"
         }
     }
 
-    $requiredFiles = @(
-        'schemas/provider.schema.json'
-        'schemas/environment.schema.json'
-    )
+    foreach ($schema in @('provider.schema.json', 'environment.schema.json')) {
+        $schemaPath = Join-Path $destination "schemas/$schema"
 
-    foreach ($file in $requiredFiles) {
-
-        $path = Join-Path $DestinationPath $file
-
-        if (
-        -not (
-        Test-Path `
-                    -LiteralPath $path `
-                    -PathType Leaf
-        )
-        ) {
-            throw "Missing configuration file: $file"
+        if (-not (Test-Path -LiteralPath $schemaPath -PathType Leaf)) {
+            throw "Configuration repository is missing schema: $schema"
         }
     }
-
-    # Record the commit for subsequent Buildkite stages.
 
     if ($RecordCommit) {
-
-        & buildkite-agent meta-data set `
-            environment-config-commit `
-            $actualCommit
+        & buildkite-agent meta-data set environment-config-commit $Commit
 
         if ($LASTEXITCODE -ne 0) {
-            throw 'Unable to record configuration commit.'
+            throw 'Unable to record the configuration commit in Buildkite metadata.'
         }
     }
 
-    Write-Host ''
-    Write-Host 'Configuration checkout completed successfully.'
-    Write-Host "Repository: $Repository"
-    Write-Host "Commit: $actualCommit"
-    Write-Host "Path: $DestinationPath"
+    Write-Host "Configuration checkout completed at commit: $Commit"
 }
 finally {
-
-    $env:GIT_TERMINAL_PROMPT = $previousGitPrompt
+    [Environment]::SetEnvironmentVariable(
+            'GIT_TERMINAL_PROMPT',
+            $oldTerminalPrompt,
+            'Process'
+    )
 }
