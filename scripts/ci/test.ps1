@@ -1,492 +1,188 @@
-﻿#requires -Version 7.2
+﻿#requires -Version 7.4
 
 [CmdletBinding()]
 param(
-    [string]$TestsPath = (
-        Join-Path $PSScriptRoot '../../tests'
-    ),
-
-    [string]$SourcePath = (
-        Join-Path $PSScriptRoot '..'
-    ),
-
-    [string]$ReportDirectory = (
-        Join-Path $PSScriptRoot '../../reports/pester'
-    ),
+    [string]$RepositoryRoot = (
+Join-Path $PSScriptRoot '../..'
+),
 
     [ValidateRange(0, 100)]
-    [double]$MinimumCoverage = 80,
-
-    [ValidateSet('None', 'Normal', 'Detailed', 'Diagnostic')]
-    [string]$Verbosity = 'Detailed',
-
-    [string[]]$ExcludeTags = @(
-        'Integration'
-        'Live'
-        'Destructive'
-    ),
-
-    [switch]$SkipCoverage
+    [int]$MinimumCoverage = 80
 )
 
 Set-StrictMode -Version Latest
-
 $ErrorActionPreference = 'Stop'
 
-# =========================================================
-# Validate Pester dependency
-# =========================================================
+# Resolve repository paths.
 
-$minimumPesterVersion = [version]'5.5.0'
+$RepositoryRoot = (
+Resolve-Path -LiteralPath $RepositoryRoot
+).Path
 
-$pesterModule = Get-Module `
-    -ListAvailable `
-    -Name Pester |
-    Where-Object {
-        $_.Version -ge $minimumPesterVersion -and
-        $_.Version.Major -eq 5
-    } |
-    Sort-Object Version -Descending |
-    Select-Object -First 1
+$testsPath = Join-Path $RepositoryRoot 'tests'
+$scriptsPath = Join-Path $RepositoryRoot 'scripts'
+$reportsPath = Join-Path $RepositoryRoot 'reports/pester'
 
-if ($null -eq $pesterModule) {
-    throw 'Pester 5.5 or later within major version 5 is required.'
+# Validate required directories.
+
+foreach ($path in @($testsPath, $scriptsPath)) {
+    if (-not (Test-Path -LiteralPath $path -PathType Container)) {
+        throw "Required directory not found: $path"
+    }
 }
+
+# Discover the latest installed Pester 6 version.
+
+$pesterModule = Get-Module -Name Pester -ListAvailable |
+        Where-Object {
+            $_.Version.Major -eq 6
+        } |
+        Sort-Object Version -Descending |
+        Select-Object -First 1
+
+if (-not $pesterModule) {
+    throw 'Pester 6.x is required but is not installed.'
+}
+
+# Remove previously loaded Pester modules.
+
+Get-Module -Name Pester |
+        Remove-Module -Force -ErrorAction Stop
+
+# Import the selected Pester version.
 
 Import-Module `
     -Name $pesterModule.Path `
     -Force `
     -ErrorAction Stop
 
-# =========================================================
-# Validate paths
-# =========================================================
+$loadedPester = Get-Module -Name Pester
 
-if (-not (Test-Path -LiteralPath $TestsPath -PathType Container)) {
-    throw "Tests directory does not exist: $TestsPath"
+if ($loadedPester.Version.Major -ne 6) {
+    throw 'Failed to load Pester 6.'
 }
 
-if (-not (Test-Path -LiteralPath $SourcePath -PathType Container)) {
-    throw "Source directory does not exist: $SourcePath"
-}
+Write-Host "PowerShell version: $($PSVersionTable.PSVersion)"
+Write-Host "Pester version: $($loadedPester.Version)"
+Write-Host "Minimum coverage: $MinimumCoverage%"
 
-$TestsPath = (
-    Resolve-Path -LiteralPath $TestsPath
-).Path
-
-$SourcePath = (
-    Resolve-Path -LiteralPath $SourcePath
-).Path
-
-$ReportDirectory = [IO.Path]::GetFullPath(
-    $ReportDirectory
-)
+# Create report directory.
 
 New-Item `
-    -Path $ReportDirectory `
+    -Path $reportsPath `
     -ItemType Directory `
-    -Force | Out-Null
+    -Force |
+        Out-Null
 
-# =========================================================
-# Configure report paths
-# =========================================================
+# Configure Pester.
 
-$testReportPath = Join-Path `
-    $ReportDirectory `
-    'test-results.xml'
+$config = New-PesterConfiguration
 
-$coverageReportPath = Join-Path `
-    $ReportDirectory `
-    'coverage.xml'
+# Test execution.
 
-$summaryReportPath = Join-Path `
-    $ReportDirectory `
-    'summary.json'
+$config.Run.Path = $testsPath
+$config.Run.PassThru = $true
+$config.Run.Exit = $false
 
-# Remove stale reports from previous executions.
+# Console output.
 
-foreach ($report in @(
-        $testReportPath
-        $coverageReportPath
-        $summaryReportPath
-    )) {
+$config.Output.Verbosity = 'Detailed'
 
-    if (Test-Path -LiteralPath $report) {
-        Remove-Item -LiteralPath $report -Force
-    }
-}
+# Exclude live infrastructure tests.
 
-# =========================================================
-# Discover Pester tests
-# =========================================================
-
-$testFiles = @(
-    Get-ChildItem `
-        -LiteralPath $TestsPath `
-        -Recurse `
-        -File `
-        -Filter '*.Tests.ps1' |
-        Sort-Object FullName
+$config.Filter.ExcludeTag = @(
+    'Integration'
+    'Live'
+    'Destructive'
 )
 
-if ($testFiles.Count -eq 0) {
-    throw 'No Pester test files were discovered.'
-}
+# NUnit XML test reporting.
 
-# =========================================================
-# Discover source files for coverage
-# =========================================================
+$config.TestResult.Enabled = $true
+$config.TestResult.OutputFormat = 'NUnitXml'
+$config.TestResult.OutputPath = Join-Path `
+    $reportsPath 'results.xml'
 
-$sourceFiles = @(
-    Get-ChildItem `
-        -LiteralPath $SourcePath `
-        -Recurse `
-        -File |
-        Where-Object {
+# Code coverage reporting.
 
-            if ($_.Extension -notin @('.ps1', '.psm1')) {
-                return $false
-            }
+$config.CodeCoverage.Enabled = $true
+$config.CodeCoverage.Path = $scriptsPath
+$config.CodeCoverage.CoveragePercentTarget = $MinimumCoverage
+$config.CodeCoverage.OutputFormat = 'JaCoCo'
+$config.CodeCoverage.OutputPath = Join-Path `
+    $reportsPath 'coverage.xml'
 
-            if ($_.Name -like '*.Tests.ps1') {
-                return $false
-            }
-
-            $relativePath = [IO.Path]::GetRelativePath(
-                $SourcePath,
-                $_.FullName
-            )
-
-            $segments = $relativePath -split '[\\/]'
-
-            # Exclude CI execution wrappers from
-            # onboarding business logic coverage.
-
-            if ($segments -contains 'ci') {
-                return $false
-            }
-
-            return $true
-        } |
-        Sort-Object FullName
-)
-
-if (-not $SkipCoverage -and $sourceFiles.Count -eq 0) {
-    throw 'No source files were discovered for code coverage.'
-}
-
-# =========================================================
-# Display execution context
-# =========================================================
+# Execute Pester.
 
 Write-Host ''
-Write-Host '=============================================='
-Write-Host ' Platform Onboarding - Pester Tests'
-Write-Host '=============================================='
-Write-Host " Pester version:  $($pesterModule.Version)"
-Write-Host " Tests directory: $TestsPath"
-Write-Host " Source directory: $SourcePath"
-Write-Host " Test files:      $($testFiles.Count)"
-Write-Host " Source files:    $($sourceFiles.Count)"
-Write-Host " Coverage target: $MinimumCoverage%"
-Write-Host " Excluded tags:   $($ExcludeTags -join ', ')"
-Write-Host '=============================================='
+Write-Host 'Starting Pester tests...'
 Write-Host ''
 
-# =========================================================
-# Configure Pester
-# =========================================================
+$result = Invoke-Pester -Configuration $config
 
-$configuration = New-PesterConfiguration
-
-# Test execution
-
-$configuration.Run.Path = @(
-    $testFiles.FullName
-)
-
-$configuration.Run.PassThru = $true
-
-$configuration.Run.Exit = $false
-
-$configuration.Run.Throw = $false
-
-# Test filtering
-
-$configuration.Filter.ExcludeTag = $ExcludeTags
-
-# Console output
-
-$configuration.Output.Verbosity = $Verbosity
-
-$configuration.Output.CIFormat = 'None'
-
-# NUnit test report
-
-$configuration.TestResult.Enabled = $true
-
-$configuration.TestResult.OutputFormat = 'NUnitXml'
-
-$configuration.TestResult.OutputPath = $testReportPath
-
-$configuration.TestResult.OutputEncoding = 'UTF8'
-
-$configuration.TestResult.TestSuiteName = (
-    'Platform Onboarding Service'
-)
-
-# =========================================================
-# Configure code coverage
-# =========================================================
-
-if (-not $SkipCoverage) {
-
-    $configuration.CodeCoverage.Enabled = $true
-
-    $configuration.CodeCoverage.Path = @(
-        $sourceFiles.FullName
-    )
-
-    $configuration.CodeCoverage.CoveragePercentTarget = (
-        $MinimumCoverage
-    )
-
-    $configuration.CodeCoverage.OutputFormat = 'JaCoCo'
-
-    $configuration.CodeCoverage.OutputPath = (
-        $coverageReportPath
-    )
-
-    $configuration.CodeCoverage.OutputEncoding = 'UTF8'
-
-    $configuration.CodeCoverage.ExcludeTests = $true
-}
-else {
-
-    $configuration.CodeCoverage.Enabled = $false
-
-    Write-Warning 'Code coverage has been disabled.'
-}
-
-# =========================================================
-# Execute Pester
-# =========================================================
-
-Write-Host 'Executing Pester tests.'
-Write-Host ''
-
-$stopwatch = [Diagnostics.Stopwatch]::StartNew()
-
-try {
-
-    $result = Invoke-Pester `
-        -Configuration $configuration
-
-}
-finally {
-
-    $stopwatch.Stop()
-}
+# Validate test results.
 
 if ($null -eq $result) {
-    throw 'Pester returned no test results.'
+    throw 'Pester did not return test results.'
 }
 
-# =========================================================
-# Evaluate test results
-# =========================================================
-
-$totalTests = [int]$result.TotalCount
-
-$passedTests = [int]$result.PassedCount
-
-$failedTests = [int]$result.FailedCount
-
-$skippedTests = [int]$result.SkippedCount
-
-$notRunTests = [int]$result.NotRunCount
-
-$failedBlocks = [int]$result.FailedBlocksCount
-
-$failedContainers = [int]$result.FailedContainersCount
-
-$executedTests = $passedTests + $failedTests
-
-$testsPassed = (
-    $executedTests -gt 0 -and
-    $failedTests -eq 0 -and
-    $failedBlocks -eq 0 -and
-    $failedContainers -eq 0 -and
-    [string]$result.Result -eq 'Passed'
-)
-
-# =========================================================
-# Evaluate code coverage
-# =========================================================
-
-$coveragePercent = $null
-
-$commandsAnalyzed = 0
-
-$commandsExecuted = 0
-
-$commandsMissed = 0
-
-$coveragePassed = $true
-
-if (-not $SkipCoverage) {
-
-    if ($null -eq $result.CodeCoverage) {
-
-        $coveragePassed = $false
-
-        Write-Warning 'Pester returned no code coverage results.'
-
-    }
-    else {
-
-        $coverage = $result.CodeCoverage
-
-        $coveragePercent = [double]$coverage.CoveragePercent
-
-        $commandsAnalyzed = [int]$coverage.CommandsAnalyzedCount
-
-        $commandsExecuted = [int]$coverage.CommandsExecutedCount
-
-        $commandsMissed = [int]$coverage.CommandsMissedCount
-
-        $coveragePassed = (
-            $commandsAnalyzed -gt 0 -and
-            $coveragePercent -ge $MinimumCoverage
-        )
-    }
+if ($result.TotalCount -eq 0) {
+    throw 'No Pester tests were discovered.'
 }
 
-# =========================================================
-# Determine overall quality gate result
-# =========================================================
-
-$qualityGatePassed = (
-    $testsPassed -and
-    $coveragePassed
-)
-
-# =========================================================
-# Generate JSON summary
-# =========================================================
-
-$summary = [ordered]@{
-
-    generatedAt     = [DateTimeOffset]::UtcNow.ToString('o')
-
-    pesterVersion   = $pesterModule.Version.ToString()
-
-    durationSeconds = [Math]::Round(
-        $stopwatch.Elapsed.TotalSeconds,
-        2
-    )
-
-    result          = if ($qualityGatePassed) {
-        'Passed'
-    }
-    else {
-        'Failed'
-    }
-
-    tests           = [ordered]@{
-        files            = $testFiles.Count
-        total            = $totalTests
-        executed         = $executedTests
-        passed           = $passedTests
-        failed           = $failedTests
-        skipped          = $skippedTests
-        notRun           = $notRunTests
-        failedBlocks     = $failedBlocks
-        failedContainers = $failedContainers
-        qualityGate      = $testsPassed
-    }
-
-    coverage        = [ordered]@{
-        enabled          = -not $SkipCoverage
-        minimumPercent   = $MinimumCoverage
-        actualPercent    = $coveragePercent
-        commandsAnalyzed = $commandsAnalyzed
-        commandsExecuted = $commandsExecuted
-        commandsMissed   = $commandsMissed
-        qualityGate      = $coveragePassed
-    }
-
-    excludedTags    = $ExcludeTags
-}
-
-$summary |
-    ConvertTo-Json -Depth 10 |
-    Set-Content `
-        -LiteralPath $summaryReportPath `
-        -Encoding utf8
-
-# =========================================================
-# Display test summary
-# =========================================================
+# Display test summary.
 
 Write-Host ''
-Write-Host '=============================================='
+Write-Host '========================================'
 Write-Host ' Pester Test Summary'
-Write-Host '=============================================='
-Write-Host " Total tests:       $totalTests"
-Write-Host " Executed:          $executedTests"
-Write-Host " Passed:            $passedTests"
-Write-Host " Failed:            $failedTests"
-Write-Host " Skipped:           $skippedTests"
-Write-Host " Not run:           $notRunTests"
-Write-Host " Failed blocks:     $failedBlocks"
-Write-Host " Failed containers: $failedContainers"
-Write-Host " Duration:          $($summary.durationSeconds)s"
-Write-Host '=============================================='
+Write-Host '========================================'
+Write-Host "Pester:       $($loadedPester.Version)"
+Write-Host "Total:        $($result.TotalCount)"
+Write-Host "Passed:       $($result.PassedCount)"
+Write-Host "Failed:       $($result.FailedCount)"
+Write-Host "Skipped:      $($result.SkippedCount)"
+Write-Host "Not run:      $($result.NotRunCount)"
+Write-Host "Result:       $($result.Result)"
+Write-Host '========================================'
 
-# =========================================================
-# Display coverage summary
-# =========================================================
+# Fail if any tests failed.
 
-if (-not $SkipCoverage) {
+if ($result.Result -ne 'Passed') {
+    throw "Pester tests failed. Result: $($result.Result)"
+}
 
-    Write-Host ''
-    Write-Host '=============================================='
-    Write-Host ' Code Coverage Summary'
-    Write-Host '=============================================='
-    Write-Host " Target:            $MinimumCoverage%"
-    Write-Host " Actual:            $coveragePercent%"
-    Write-Host " Commands analyzed: $commandsAnalyzed"
-    Write-Host " Commands executed: $commandsExecuted"
-    Write-Host " Commands missed:   $commandsMissed"
-    Write-Host '=============================================='
+if ($result.PassedCount -eq 0) {
+    throw 'No Pester tests passed.'
+}
+
+# Validate code coverage.
+
+if ($null -eq $result.CodeCoverage) {
+    throw 'Pester did not return code coverage results.'
+}
+
+$coverage = [double]$result.CodeCoverage.CoveragePercent
+$roundedCoverage = [math]::Round($coverage, 2)
+
+Write-Host ''
+Write-Host '========================================'
+Write-Host ' Code Coverage Summary'
+Write-Host '========================================'
+Write-Host "Actual:       $roundedCoverage%"
+Write-Host "Required:     $MinimumCoverage%"
+Write-Host '========================================'
+
+# Enforce minimum coverage.
+
+if ($coverage -lt $MinimumCoverage) {
+    throw (
+    "Code coverage $roundedCoverage% is below " +
+            "the required $MinimumCoverage%."
+    )
 }
 
 Write-Host ''
-Write-Host "Reports: $ReportDirectory"
-Write-Host ''
-
-# =========================================================
-# Enforce quality gates
-# =========================================================
-
-if (-not $testsPassed) {
-
-    Write-Host 'Pester test quality gate failed.' `
-        -ForegroundColor Red
-}
-
-if (-not $coveragePassed) {
-
-    Write-Host 'Code coverage quality gate failed.' `
-        -ForegroundColor Red
-}
-
-if (-not $qualityGatePassed) {
-    exit 1
-}
-
-Write-Host 'All Pester quality gates passed.' `
+Write-Host 'All Pester quality requirements satisfied.' `
     -ForegroundColor Green
 
 exit 0
