@@ -20,6 +20,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
 $approvedRepository = 'https://github.com/GurdipSCode/platform-buildkite-environment.git'
+$commitHashPattern = '^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$'
 
 if ($Repository -cne $approvedRepository) {
     throw "Unapproved configuration repository. Expected: $approvedRepository"
@@ -93,7 +94,7 @@ function Get-ConfigurationCommit {
 
         $hashes = @(
         $lines |
-                Where-Object { $_ -cmatch '^[0-9a-fA-F]{40}$' } |
+                Where-Object { $_ -cmatch $commitHashPattern } |
                 ForEach-Object { $_.ToLowerInvariant() } |
                 Select-Object -Unique
         )
@@ -101,7 +102,7 @@ function Get-ConfigurationCommit {
         if ($hashes.Count -ne 1) {
             $lengths = @($lines | ForEach-Object { $_.Length }) -join ', '
             throw (
-            "Git did not return exactly one unique 40-character SHA-1 commit hash. " +
+            "Git did not return exactly one unique full 40- or 64-character hexadecimal commit hash. " +
                     "Non-empty stdout lines: $($lines.Count); line lengths: [$lengths]."
             )
         }
@@ -135,8 +136,8 @@ if ($UseRecordedCommit) {
 if ($Commit) {
     $Commit = $Commit.Trim()
 
-    if ($Commit -cnotmatch '^[0-9a-fA-F]{40}$') {
-        throw 'Configuration commit must be a full 40-character Git SHA.'
+    if ($Commit -cnotmatch $commitHashPattern) {
+        throw 'Configuration commit must be a full 40- or 64-character hexadecimal Git object ID.'
     }
 
     $Commit = $Commit.ToLowerInvariant()
@@ -181,11 +182,18 @@ try {
         throw 'Configuration clone failed.'
     }
 
+    # Resolve HEAD even for a pinned checkout to confirm the repository's
+    # object ID length before passing the requested commit to Git.
+    $clonedCommit = Get-ConfigurationCommit -RepositoryPath $destination
+
     if ([string]::IsNullOrWhiteSpace($Commit)) {
-        $Commit = Get-ConfigurationCommit -RepositoryPath $destination
+        $Commit = $clonedCommit
+    }
+    elseif ($Commit.Length -ne $clonedCommit.Length) {
+        throw "Recorded configuration commit length does not match the cloned repository's object ID length ($($clonedCommit.Length))."
     }
 
-    if ($Commit -cnotmatch '^[a-f0-9]{40}$') {
+    if ($Commit -cnotmatch $commitHashPattern) {
         throw 'Invalid resolved configuration commit.'
     }
 
