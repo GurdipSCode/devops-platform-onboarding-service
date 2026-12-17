@@ -94,7 +94,7 @@ try {
     $session = Connect-Vault
     Initialize-VaultServiceNamespaces -Session $session -Provider $Provider -Environment $Environment
     Initialize-VaultSecretsEngine -Session $session -Namespace $naming.Namespace
-    Initialize-VaultServicePolicies -Session $session -Namespace $naming.Namespace -Provider $Provider
+    Initialize-VaultServicePolicy -Session $session -Namespace $naming.Namespace -Provider $Provider
     Initialize-VaultServiceAppRoles -Session $session -Namespace $naming.Namespace
     Initialize-VaultConfiguration -Session $session -Namespace $naming.Namespace -Provider $Provider `
         -Environment $Environment -ConfigurationPath $ConfigurationPath -Definition $definition

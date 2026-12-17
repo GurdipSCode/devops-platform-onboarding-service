@@ -1,6 +1,29 @@
-﻿#requires -Version 7.2
+﻿#requires -Version 7.4
 
 Set-StrictMode -Version Latest
+
+# Resolve the templates relative to this file when dot-sourced.
+$script:VaultPolicyDirectory = Join-Path $PSScriptRoot '../../policies'
+
+function Get-VaultPolicyDocument {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [psobject]$Response
+    )
+
+    if ($Response.PSObject.Properties['data'] -and
+            $null -ne $Response.data -and
+            $Response.data.PSObject.Properties['policy']) {
+        return [string]$Response.data.policy
+    }
+
+    if ($Response.PSObject.Properties['policy']) {
+        return [string]$Response.policy
+    }
+
+    throw 'Vault returned an unexpected ACL policy response.'
+}
 
 function Set-VaultPolicy {
     [CmdletBinding(SupportsShouldProcess)]
@@ -9,152 +32,78 @@ function Set-VaultPolicy {
         [psobject]$Session,
 
         [Parameter(Mandatory)]
-        [ValidateNotNullOrEmpty()]
         [string]$Namespace,
 
         [Parameter(Mandatory)]
-        [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')]
-        [string]$PolicyName,
+        [Alias('PolicyName')]
+        [ValidatePattern('^[a-zA-Z0-9_-]+$')]
+        [string]$Name,
 
         [Parameter(Mandatory)]
-        [string]$PolicyPath,
-
-        [hashtable]$TemplateVariables = @{}
+        [Alias('PolicyText', 'PolicyContent', 'Rules')]
+        [ValidateNotNullOrEmpty()]
+        [string]$Policy
     )
 
     $ErrorActionPreference = 'Stop'
 
-    $Namespace = $Namespace.Trim('/')
-    $authNamespace = $Session.Namespace.Trim('/')
+    Assert-VaultNamespace -Session $Session -Namespace $Namespace
 
-    if (
-        $Namespace -ne $authNamespace -and
-        -not $Namespace.StartsWith(
-            "$authNamespace/",
-            [StringComparison]::Ordinal
-        )
-    ) {
-        throw "Target namespace must be within $authNamespace."
+    if ([string]::IsNullOrWhiteSpace($Policy)) {
+        throw "Policy '$Name' is empty."
     }
 
-    if (-not (Test-Path -LiteralPath $PolicyPath -PathType Leaf)) {
-        throw "Policy template not found: $PolicyPath"
-    }
+    $desired = ($Policy -replace "\r\n?", "`n").Trim()
+    $apiPath = "sys/policies/acl/$Name"
 
-    # Load the HCL policy template.
+    $current = Invoke-VaultApi `
+        -Session $Session `
+        -Namespace $Namespace `
+        -Method GET `
+        -Path $apiPath `
+        -Allow404
 
-    $policy = Get-Content `
-        -LiteralPath $PolicyPath `
-        -Raw
+    if ($null -ne $current) {
+        $document = Get-VaultPolicyDocument -Response $current
+        $existing = ($document -replace "\r\n?", "`n").Trim()
 
-    # Replace template placeholders.
-
-    foreach ($key in $TemplateVariables.Keys) {
-
-        $value = [string]$TemplateVariables[$key]
-
-        if ($value -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_-]*$') {
-            throw "Invalid policy template variable: $key"
-        }
-
-        $policy = $policy.Replace(
-            "__${key}__",
-            $value
-        )
-    }
-
-    # Prevent publishing incomplete policy templates.
-
-    if ($policy -match '__[A-Z0-9_]+__') {
-        throw "Unresolved placeholder in policy: $PolicyName"
-    }
-
-    if ([string]::IsNullOrWhiteSpace($policy)) {
-        throw "Policy template is empty: $PolicyPath"
-    }
-
-    $headers = @{
-        'X-Vault-Token'     = $Session.Token
-        'X-Vault-Namespace' = $Namespace
-    }
-
-    $uri = "$($Session.Address)/v1/sys/policies/acl/$PolicyName"
-
-    # Retrieve the existing policy.
-
-    $existingPolicy = $null
-
-    try {
-        $response = Invoke-RestMethod `
-            -Method GET `
-            -Uri $uri `
-            -Headers $headers `
-            -TimeoutSec 30 `
-            -MaximumRedirection 0 `
-            -ErrorAction Stop
-
-        $existingPolicy = [string]$response.data.policy
-    }
-    catch {
-        $response = $_.Exception.Response
-
-        if (
-            $null -eq $response -or
-            [int]$response.StatusCode -ne 404
-        ) {
-            throw "Failed to retrieve policy $PolicyName in $Namespace."
-        }
-    }
-
-    # Normalise line endings before comparison.
-
-    $desiredPolicy = $policy.Replace("`r`n", "`n").Trim()
-
-    if ($null -ne $existingPolicy) {
-
-        $currentPolicy = $existingPolicy.Replace(
-            "`r`n",
-            "`n"
-        ).Trim()
-
-        if ($currentPolicy -ceq $desiredPolicy) {
-            Write-Verbose "Policy already compliant: $PolicyName"
+        if ($existing -ceq $desired) {
+            Write-Host "[OK] Vault policy unchanged: $Namespace/$Name"
             return
         }
     }
 
-    $action = if ($null -eq $existingPolicy) {
-        'Create Vault ACL policy'
-    }
-    else {
-        'Update Vault ACL policy'
+    if (-not $PSCmdlet.ShouldProcess(
+            "$Namespace/$Name",
+            'Create or update Vault ACL policy'
+    )) {
+        return
     }
 
-    $body = @{
-        policy = $desiredPolicy
-    } | ConvertTo-Json -Compress
+    Invoke-VaultApi `
+        -Session $Session `
+        -Namespace $Namespace `
+        -Method POST `
+        -Path $apiPath `
+        -Body @{ policy = $desired } |
+            Out-Null
 
-    if ($PSCmdlet.ShouldProcess(
-            "$Namespace/$PolicyName",
-            $action
-        )) {
-        try {
-            Invoke-RestMethod `
-                -Method PUT `
-                -Uri $uri `
-                -Headers $headers `
-                -ContentType 'application/json' `
-                -Body $body `
-                -TimeoutSec 30 `
-                -MaximumRedirection 0 `
-                -ErrorAction Stop | Out-Null
+    $verified = Invoke-VaultApi `
+        -Session $Session `
+        -Namespace $Namespace `
+        -Method GET `
+        -Path $apiPath
 
-            Write-Host "Reconciled policy: $Namespace/$PolicyName"
-        }
-        catch {
-            throw "Failed to publish policy $PolicyName in $Namespace."
-        }
+    if ($null -eq $verified) {
+        throw "Unable to verify Vault policy: $Namespace/$Name"
     }
+
+    $document = Get-VaultPolicyDocument -Response $verified
+    if (($document -replace "\r\n?", "`n").Trim() -cne $desired) {
+        throw "Vault policy verification failed: $Namespace/$Name"
+    }
+
+    Write-Host "[OK] Vault policy provisioned: $Namespace/$Name"
 }
 
 function Initialize-VaultServicePolicy {
@@ -167,51 +116,75 @@ function Initialize-VaultServicePolicy {
         [string]$Namespace,
 
         [Parameter(Mandatory)]
-        [ValidatePattern('^[a-z0-9][a-z0-9-]*$')]
+        [ValidateScript({ $_ -cmatch '^[a-z][a-z0-9-]{0,62}$' })]
         [string]$Provider,
 
-        [string]$PoliciesDirectory = (
-            Join-Path $PSScriptRoot '../../policies'
-        )
+        [string]$PolicyDirectory = $script:VaultPolicyDirectory
     )
 
     $ErrorActionPreference = 'Stop'
 
-    $deploymentPolicy = Join-Path `
-        $PoliciesDirectory `
-        'deployment.hcl'
+    Assert-VaultNamespace -Session $Session -Namespace $Namespace
 
-    $configurationPolicy = Join-Path `
-        $PoliciesDirectory `
-        'configuration-sync.hcl'
-
-    foreach ($path in @(
-            $deploymentPolicy
-            $configurationPolicy
-        )) {
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-            throw "Required policy template not found: $path"
-        }
+    if ($Namespace -cnotmatch ('/' + [regex]::Escape($Provider) + '/(dev|prd)$')) {
+        throw 'Target namespace must match the requested provider and environment.'
     }
 
-    # Deployment pipeline read-only policy.
+    $templates = [ordered]@{
+        'opentofu-deployment' = 'deployment.hcl'
+        'configuration-sync'  = 'configuration-sync.hcl'
+    }
 
-    Set-VaultPolicy `
-        -Session $Session `
-        -Namespace $Namespace `
-        -PolicyName 'opentofu-deployment' `
-        -PolicyPath $deploymentPolicy `
-        -TemplateVariables @{
-        PROVIDER = $Provider
-    } `
-        -WhatIf:$WhatIfPreference
+    # Resolve and validate both templates before making changes.
+    $documents = [ordered]@{}
 
-    # Environment configuration synchronisation policy.
+    foreach ($name in $templates.Keys) {
+        $path = Join-Path $PolicyDirectory $templates[$name]
 
-    Set-VaultPolicy `
-        -Session $Session `
-        -Namespace $Namespace `
-        -PolicyName 'configuration-sync' `
-        -PolicyPath $configurationPolicy `
-        -WhatIf:$WhatIfPreference
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "Vault policy template not found: $path"
+        }
+
+        $document = Get-Content -LiteralPath $path -Raw -ErrorAction Stop
+
+        if ([string]::IsNullOrWhiteSpace($document)) {
+            throw "Vault policy template is empty: $path"
+        }
+
+        $document = $document.Replace('__PROVIDER__', $Provider)
+
+        if ($document -cmatch '__[A-Z0-9_]+__') {
+            throw "Unresolved placeholder in Vault policy template: $path"
+        }
+
+        if ($name -eq 'opentofu-deployment') {
+            $providerPath = 'path\s+"kv/data/providers/' +
+                    [regex]::Escape($Provider) + '"'
+
+            if ($document -cnotmatch $providerPath) {
+                throw "Deployment policy must include the exact provider secret path for '$Provider'."
+            }
+        }
+
+        $documents[$name] = $document
+    }
+
+    foreach ($name in $documents.Keys) {
+        if ($PSCmdlet.ShouldProcess(
+                "$Namespace/$name",
+                'Ensure service ACL policy'
+        )) {
+            Set-VaultPolicy `
+                -Session $Session `
+                -Namespace $Namespace `
+                -Name $name `
+                -Policy $documents[$name] `
+                -Confirm:$false
+        }
+    }
 }
+
+# Retain the existing orchestrator interface, including the plural name.
+Set-Alias -Name Initialize-VaultServicePolicies `
+    -Value Initialize-VaultServicePolicy `
+    -Scope Local
