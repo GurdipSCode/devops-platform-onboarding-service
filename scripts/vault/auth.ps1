@@ -1,4 +1,4 @@
-﻿#requires -Version 7.2
+﻿#requires -Version 7.4
 
 Set-StrictMode -Version Latest
 
@@ -13,7 +13,7 @@ function Connect-Vault {
 
         [string]$SecretId = $env:VAULT_APPROLE_SECRET_ID,
 
-        [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')]
+        [ValidatePattern('^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$')]
         [string]$AuthMount = 'approle',
 
         [ValidateRange(5, 120)]
@@ -22,137 +22,87 @@ function Connect-Vault {
 
     $ErrorActionPreference = 'Stop'
 
-    $headers = @{}
-    $body = $null
-    $response = $null
+    # Validate the Vault origin. HTTP is permitted for development Vault.
+    # HTTPS certificate verification remains enabled.
+    $parsedUri = $null
 
-    try {
-
-        # Validate required authentication configuration.
-
-        $required = @{
-            VAULT_ADDR              = $Address
-            VAULT_NAMESPACE         = $Namespace
-            VAULT_APPROLE_ROLE_ID   = $RoleId
-            VAULT_APPROLE_SECRET_ID = $SecretId
-        }
-
-        foreach ($key in $required.Keys) {
-
-            if (
-                [string]::IsNullOrWhiteSpace(
-                    $required[$key]
-                )
-            ) {
-                throw "Required Vault configuration missing: $key"
-            }
-        }
-
-        $required.Clear()
-
-        # Normalise Vault address and namespace.
-
-        $Address = $Address.Trim().TrimEnd('/')
-        $Namespace = $Namespace.Trim().Trim('/')
-
-        # Validate the Vault address.
-
-        $parsedUri = $null
-
-        if (
-            -not [Uri]::TryCreate(
-                $Address,
-                [UriKind]::Absolute,
-                [ref]$parsedUri
-            ) -or
-            $parsedUri.Scheme -ne 'https' -or
+    if (
+    [string]::IsNullOrWhiteSpace($Address) -or
+            -not [Uri]::TryCreate($Address, [UriKind]::Absolute, [ref]$parsedUri) -or
+            $parsedUri.Scheme -notin @('http', 'https') -or
             -not $parsedUri.Host -or
             $parsedUri.UserInfo -or
             $parsedUri.Query -or
             $parsedUri.Fragment -or
             $parsedUri.AbsolutePath -ne '/'
-        ) {
-            throw 'VAULT_ADDR must be a valid HTTPS Vault address.'
-        }
+    ) {
+        throw 'VAULT_ADDR must be a valid HTTP or HTTPS Vault origin without credentials, a path, query or fragment.'
+    }
 
-        # Validate namespace format.
+    $Address = $parsedUri.GetLeftPart([UriPartial]::Authority).TrimEnd('/')
 
-        if (
-            $Namespace -notmatch
-            '^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$'
-        ) {
-            throw 'VAULT_NAMESPACE contains invalid characters.'
-        }
+    if ($parsedUri.Scheme -eq 'http') {
+        Write-Warning 'Vault is using unencrypted HTTP. Use only an isolated development instance.'
+    }
 
-        # Prepare Vault AppRole authentication.
+    if ([string]::IsNullOrWhiteSpace($Namespace)) {
+        throw 'VAULT_NAMESPACE is required.'
+    }
 
-        $headers = @{
-            'X-Vault-Namespace' = $Namespace
-            Accept              = 'application/json'
-        }
+    $Namespace = $Namespace.Trim('/')
 
-        $body = @{
-            role_id   = $RoleId
-            secret_id = $SecretId
-        } | ConvertTo-Json -Compress
+    if ($Namespace -cnotmatch '^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$') {
+        throw 'VAULT_NAMESPACE contains an invalid namespace path.'
+    }
 
-        $loginUri = "$Address/v1/auth/$AuthMount/login"
+    if ([string]::IsNullOrWhiteSpace($RoleId)) {
+        throw 'VAULT_APPROLE_ROLE_ID is missing.'
+    }
 
-        Write-Verbose "Authenticating to Vault namespace: $Namespace"
+    if ([string]::IsNullOrWhiteSpace($SecretId)) {
+        throw 'VAULT_APPROLE_SECRET_ID is missing.'
+    }
 
-        # Authenticate using the separate Role ID and SecretID.
+    $loginUri = "$Address/v1/auth/$AuthMount/login"
 
+    $headers = @{
+        'X-Vault-Namespace' = $Namespace
+    }
+
+    $body = @{
+        role_id   = $RoleId
+        secret_id = $SecretId
+    }
+
+    try {
         try {
-
-            $response = Invoke-RestMethod `
-                -Method POST `
-                -Uri $loginUri `
-                -Headers $headers `
-                -ContentType 'application/json' `
-                -Body $body `
-                -TimeoutSec $TimeoutSec `
-                -MaximumRedirection 0 `
-                -ErrorAction Stop
-
+            $response = Invoke-RestMethod -Method Post -Uri $loginUri -Headers $headers -ContentType 'application/json' -Body (ConvertTo-Json -InputObject $body -Compress) -TimeoutSec $TimeoutSec -MaximumRedirection 0 -ErrorAction Stop
         }
         catch {
+            $status = $null
 
-            $httpResponse = $_.Exception.Response
-
-            $statusCode = if ($null -ne $httpResponse) {
-                [int]$httpResponse.StatusCode
-            }
-            else {
-                'Unknown'
+            if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) {
+                $status = [int]$_.Exception.Response.StatusCode
             }
 
-            throw (
-                "Vault AppRole authentication failed. " +
-                "Namespace: $Namespace. HTTP: $statusCode."
-            )
-        }
+            if ($null -ne $status) {
+                throw "Vault AppRole authentication failed (HTTP $status)."
+            }
 
-        # Validate authentication response.
-
-        if (
-            $null -eq $response -or
-            -not $response.PSObject.Properties['auth'] -or
-            $null -eq $response.auth
-        ) {
-            throw 'Vault returned an invalid authentication response.'
+            throw 'Vault AppRole authentication failed. Check the Vault address and agent connectivity.'
         }
 
         if (
-            -not $response.auth.PSObject.Properties['client_token'] -or
-            [string]::IsNullOrWhiteSpace(
-                [string]$response.auth.client_token
-            )
+        $null -eq $response -or
+                -not $response.PSObject.Properties['auth'] -or
+                $null -eq $response.auth -or
+                -not $response.auth.PSObject.Properties['client_token'] -or
+                [string]::IsNullOrWhiteSpace([string]$response.auth.client_token)
         ) {
-            throw 'Vault authentication returned no client token.'
+            throw 'Vault authentication response did not contain a client token.'
         }
 
-        # Construct the authenticated session.
-
+        # Preserve the session interface used by common.ps1 and revoke.ps1.
         $session = [pscustomobject]@{
             Address       = $Address
             Namespace     = $Namespace
@@ -161,47 +111,28 @@ function Connect-Vault {
             Renewable     = [bool]$response.auth.renewable
         }
 
-        Write-Host "Authenticated to Vault namespace: $Namespace"
-
-        Write-Verbose (
-            "Vault token lease duration: " +
-            "$($session.LeaseDuration) seconds."
-        )
-
-        # Return the session without printing its token.
+        Write-Verbose "Authenticated to Vault namespace: $Namespace"
 
         return $session
     }
     finally {
-
-        # Remove bootstrap credentials from the process
-        # environment after authentication.
-
-        Remove-Item `
-            Env:VAULT_APPROLE_ROLE_ID `
-            -ErrorAction SilentlyContinue
-
-        Remove-Item `
-            Env:VAULT_APPROLE_SECRET_ID `
-            -ErrorAction SilentlyContinue
-
-        # Remove legacy combined credentials if present.
-
-        Remove-Item `
-            Env:VAULT_APPROLE_CREDENTIAL `
-            -ErrorAction SilentlyContinue
-
-        # Clear local authentication material.
-
-        if (Get-Variable required -ErrorAction SilentlyContinue) {
-            $required.Clear()
-        }
-
-        $headers.Clear()
-
+        # The authenticated session is used for subsequent Vault calls.
+        # Do not retain or log the original AppRole credentials.
+        $body.Clear()
         $RoleId = $null
         $SecretId = $null
-        $body = $null
         $response = $null
+
+        [Environment]::SetEnvironmentVariable(
+                'VAULT_APPROLE_ROLE_ID',
+                $null,
+                'Process'
+        )
+
+        [Environment]::SetEnvironmentVariable(
+                'VAULT_APPROLE_SECRET_ID',
+                $null,
+                'Process'
+        )
     }
 }

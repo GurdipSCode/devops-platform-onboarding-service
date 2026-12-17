@@ -113,7 +113,7 @@ $pipeline = [ordered]@{
             }
             env = $vaultEnvironment
             secrets = $vaultSecrets
-            command = "pwsh -NoProfile -NonInteractive -EncodedCommand $dryRunEncoded"
+            command = "pwsh -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $dryRunEncoded"
         }
 
         [ordered]@{
@@ -135,7 +135,7 @@ $pipeline = [ordered]@{
             concurrency_group = 'platform-onboarding-service'
             env = $vaultEnvironment
             secrets = $vaultSecrets
-            command = "pwsh -NoProfile -NonInteractive -EncodedCommand $applyEncoded"
+            command = "pwsh -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $applyEncoded"
         }
     )
 }
