@@ -1,11 +1,10 @@
-﻿#requires -Version 7.2
+﻿#requires -Version 7.4
 
 Set-StrictMode -Version Latest
 
 function Disconnect-Vault {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)]
         [AllowNull()]
         [psobject]$Session,
 
@@ -13,121 +12,85 @@ function Disconnect-Vault {
         [int]$TimeoutSec = 30
     )
 
-    $ErrorActionPreference = 'Stop'
-
-    $headers = @{}
+    $headers = $null
 
     try {
-
-        # Nothing to revoke if authentication failed.
-
-        if ($null -eq $Session) {
-            Write-Verbose 'No active Vault session.'
+        if ($null -eq $Session -or
+                -not $Session.PSObject.Properties['Token'] -or
+                [string]::IsNullOrWhiteSpace([string]$Session.Token)) {
             return
         }
 
-        # Validate the session token.
-
-        $tokenProperty = $Session.PSObject.Properties['Token']
-
-        if (
-            -not $tokenProperty -or
-            [string]::IsNullOrWhiteSpace(
-                [string]$tokenProperty.Value
-            )
-        ) {
-            Write-Verbose 'Vault session is already cleared.'
-            return
-        }
-
-        # Validate the Vault address before transmitting
-        # the session token.
-
-        $address = $Session.Address.TrimEnd('/')
         $parsedUri = $null
 
         if (
-            -not [Uri]::TryCreate(
-                $address,
+        -not [Uri]::TryCreate(
+                [string]$Session.Address,
                 [UriKind]::Absolute,
                 [ref]$parsedUri
-            ) -or
-            $parsedUri.Scheme -ne 'https' -or
-            -not $parsedUri.Host -or
-            $parsedUri.UserInfo -or
-            $parsedUri.Query -or
-            $parsedUri.Fragment -or
-            $parsedUri.AbsolutePath -ne '/'
+        ) -or
+                $parsedUri.Scheme -notin @('http', 'https') -or
+                -not $parsedUri.Host -or
+                $parsedUri.UserInfo -or
+                $parsedUri.Query -or
+                $parsedUri.Fragment -or
+                $parsedUri.AbsolutePath -ne '/'
         ) {
             throw 'Invalid Vault session address.'
         }
 
-        # Prepare authenticated revocation request.
+        $namespace = ([string]$Session.Namespace).Trim('/')
+
+        if ($namespace -cnotmatch '^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$') {
+            throw 'Invalid Vault session namespace.'
+        }
+
+        $address = $parsedUri.GetLeftPart([UriPartial]::Authority).TrimEnd('/')
 
         $headers = @{
-            'X-Vault-Token'     = $Session.Token
-            'X-Vault-Namespace' = $Session.Namespace
-            Accept              = 'application/json'
+            'X-Vault-Token'     = [string]$Session.Token
+            'X-Vault-Namespace' = $namespace
         }
-
-        $uri = "$address/v1/auth/token/revoke-self"
-
-        # Revoke only the current Vault session.
 
         Invoke-RestMethod `
-            -Method POST `
-            -Uri $uri `
+            -Method Post `
+            -Uri "$address/v1/auth/token/revoke-self" `
             -Headers $headers `
-            -ContentType 'application/json' `
-            -Body '{}' `
             -TimeoutSec $TimeoutSec `
             -MaximumRedirection 0 `
-            -ErrorAction Stop | Out-Null
+            -ErrorAction Stop |
+                Out-Null
 
-        Write-Host (
-            "Vault session revoked: $($Session.Namespace)"
-        )
+        Write-Verbose 'Vault session token revoked.'
     }
     catch {
+        $status = $null
+        if ($_.Exception.PSObject.Properties['Response'] -and
+                $null -ne $_.Exception.Response) {
+            $status = [int]$_.Exception.Response.StatusCode
+        }
 
-        # Do not expose authentication material or
-        # mask an existing onboarding exception.
-
-        Write-Warning (
-            'Unable to confirm Vault token revocation. ' +
-            'The configured token TTL remains the fallback.'
-        )
+        if ($null -ne $status) {
+            Write-Warning "Unable to confirm Vault token revocation (HTTP $status). The configured token TTL remains the fallback."
+        }
+        else {
+            Write-Warning 'Unable to confirm Vault token revocation. Check the session address and connectivity. The configured token TTL remains the fallback.'
+        }
     }
     finally {
-
-        # Clear the temporary session token.
-
-        if ($null -ne $Session) {
-
-            if ($Session.PSObject.Properties['Token']) {
-                $Session.Token = $null
-            }
+        if ($null -ne $headers) {
+            $headers.Clear()
         }
 
-        # Clear request authentication headers.
+        if ($null -ne $Session -and $Session.PSObject.Properties['Token']) {
+            $Session.Token = $null
+        }
 
-        $headers.Clear()
-
-        # Remove independent AppRole credentials.
-
-        $credentialVariables = @(
-            'VAULT_APPROLE_ROLE_ID'
+        foreach ($name in @(
+            'VAULT_APPROLE_ROLE_ID',
             'VAULT_APPROLE_SECRET_ID'
-            'VAULT_APPROLE_CREDENTIAL'
-        )
-
-        foreach ($variable in $credentialVariables) {
-
-            Remove-Item `
-                -Path "Env:$variable" `
-                -ErrorAction SilentlyContinue
+        )) {
+            [Environment]::SetEnvironmentVariable($name, $null, 'Process')
         }
-
-        Write-Verbose 'Local Vault authentication cleanup completed.'
     }
 }

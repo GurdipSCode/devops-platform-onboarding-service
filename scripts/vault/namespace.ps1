@@ -1,4 +1,4 @@
-﻿#requires -Version 7.2
+﻿#requires -Version 7.4
 
 Set-StrictMode -Version Latest
 
@@ -9,113 +9,64 @@ function New-VaultNamespace {
         [psobject]$Session,
 
         [Parameter(Mandatory)]
-        [ValidateNotNullOrEmpty()]
+        [ValidatePattern('^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$')]
         [string]$Namespace
     )
 
-    $ErrorActionPreference = 'Stop'
+    Assert-VaultNamespace -Session $Session -Namespace $Namespace
 
-    $Namespace = $Namespace.Trim('/')
-    $segments = $Namespace.Split('/')
+    $root = ([string]$Session.Namespace).Trim('/')
 
-    foreach ($segment in $segments) {
-        if ($segment -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_-]*$') {
-            throw "Invalid namespace segment: $segment"
-        }
-    }
-
-    $authNamespace = $Session.Namespace.Trim('/')
-
-    if ($Namespace -eq $authNamespace) {
+    if ($Namespace -ceq $root) {
         return
     }
 
-    if (-not $Namespace.StartsWith(
-            "$authNamespace/",
-            [StringComparison]::Ordinal
-        )) {
-        throw "Target namespace must be beneath $authNamespace."
-    }
+    $relativePath = $Namespace.Substring($root.Length + 1)
+    $parent = $root
 
-    $relativePath = $Namespace.Substring(
-        $authNamespace.Length + 1
-    )
+    foreach ($segment in $relativePath.Split('/')) {
+        $child = "$parent/$segment"
+        $apiPath = "sys/namespaces/$segment"
 
-    $relativeSegments = $relativePath.Split('/')
-    $parentNamespace = $authNamespace
+        $existing = Invoke-VaultApi `
+            -Session $Session `
+            -Namespace $parent `
+            -Method GET `
+            -Path $apiPath `
+            -Allow404
 
-    foreach ($segment in $relativeSegments) {
-
-        $targetNamespace = "$parentNamespace/$segment"
-
-        $headers = @{
-            'X-Vault-Token'     = $Session.Token
-            'X-Vault-Namespace' = $parentNamespace
-        }
-
-        $uri = "$($Session.Address)/v1/sys/namespaces/$segment"
-
-        $exists = $false
-
-        try {
-            Invoke-RestMethod `
-                -Method GET `
-                -Uri $uri `
-                -Headers $headers `
-                -TimeoutSec 30 `
-                -MaximumRedirection 0 `
-                -ErrorAction Stop | Out-Null
-
-            $exists = $true
-        }
-        catch {
-            $response = $_.Exception.Response
-
-            if (
-                $null -eq $response -or
-                [int]$response.StatusCode -ne 404
-            ) {
-                throw "Failed to inspect namespace: $targetNamespace"
-            }
-        }
-
-        if ($exists) {
-            Write-Verbose "Namespace already exists: $targetNamespace"
-
-            $parentNamespace = $targetNamespace
+        if ($null -ne $existing) {
+            Write-Verbose "Vault namespace already exists: $child"
+            $parent = $child
             continue
         }
 
-        if ($PSCmdlet.ShouldProcess(
-                $targetNamespace,
-                'Create Vault namespace'
-            )) {
-            try {
-                Invoke-RestMethod `
-                    -Method POST `
-                    -Uri $uri `
-                    -Headers $headers `
-                    -ContentType 'application/json' `
-                    -Body '{}' `
-                    -TimeoutSec 30 `
-                    -MaximumRedirection 0 `
-                    -ErrorAction Stop | Out-Null
-
-                Write-Host "Created namespace: $targetNamespace"
-            }
-            catch {
-                throw "Failed to create namespace: $targetNamespace"
-            }
-        }
-        else {
-            # Descendants cannot be inspected until their
-            # parent namespace has been created.
-
-            Write-Verbose "Remaining namespace path: $Namespace"
+        if (-not $PSCmdlet.ShouldProcess($child, 'Create Vault namespace')) {
+            # Descendants cannot be queried until their parent exists.
             return
         }
 
-        $parentNamespace = $targetNamespace
+        Invoke-VaultApi `
+            -Session $Session `
+            -Namespace $parent `
+            -Method POST `
+            -Path $apiPath `
+            -Body @{} |
+                Out-Null
+
+        $created = Invoke-VaultApi `
+            -Session $Session `
+            -Namespace $parent `
+            -Method GET `
+            -Path $apiPath
+
+        if ($null -eq $created) {
+            throw "Unable to verify Vault namespace: $child"
+        }
+
+        Write-Host "[OK] Vault namespace created: $child"
+
+        $parent = $child
     }
 }
 
@@ -126,27 +77,32 @@ function Initialize-VaultServiceNamespace {
         [psobject]$Session,
 
         [Parameter(Mandatory)]
-        [ValidatePattern('^[a-z0-9][a-z0-9-]*$')]
+        [ValidateScript({ $_ -cmatch '^[a-z][a-z0-9-]{0,62}$' })]
         [string]$Provider,
 
         [ValidateSet('dev', 'prd')]
         [string[]]$Environment = @('dev', 'prd'),
 
+        [ValidatePattern('^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$')]
         [string]$ParentNamespace = 'DevOps/opentofu-services'
     )
 
-    $ErrorActionPreference = 'Stop'
+    Assert-VaultNamespace -Session $Session -Namespace $ParentNamespace
 
-    $ParentNamespace = $ParentNamespace.Trim('/')
-    $providerNamespace = "$ParentNamespace/$Provider"
+    foreach ($environmentName in ($Environment | Select-Object -Unique)) {
+        $target = "$ParentNamespace/$Provider/$($environmentName.ToLowerInvariant())"
 
-    foreach ($envName in $Environment) {
-
-        $targetNamespace = "$providerNamespace/$envName"
-
-        New-VaultNamespace `
-            -Session $Session `
-            -Namespace $targetNamespace `
-            -WhatIf:$WhatIfPreference
+        if ($PSCmdlet.ShouldProcess($target, 'Ensure Vault service namespace exists')) {
+            New-VaultNamespace `
+                -Session $Session `
+                -Namespace $target `
+                -Confirm:$false
+        }
     }
 }
+
+# Preserve the function name used by the onboarding orchestrator.
+# The canonical singular name also satisfies PSScriptAnalyzer.
+Set-Alias -Name Initialize-VaultServiceNamespaces `
+    -Value Initialize-VaultServiceNamespace `
+    -Scope Local
