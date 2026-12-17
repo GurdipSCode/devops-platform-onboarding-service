@@ -1,305 +1,87 @@
-﻿#requires -Version 7.2
+﻿#requires -Version 7.4
 
 Set-StrictMode -Version Latest
 
-function Initialize-VaultAppRoleAuth {
-    [CmdletBinding(SupportsShouldProcess)]
+function Get-VaultAppRoleAuthMount {
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [psobject]$Session,
 
         [Parameter(Mandatory)]
-        [string]$Namespace,
-
-        [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')]
-        [string]$AuthMount = 'approle'
+        [string]$Namespace
     )
 
-    $ErrorActionPreference = 'Stop'
+    $response = Invoke-VaultApi `
+        -Session $Session `
+        -Namespace $Namespace `
+        -Method GET `
+        -Path 'sys/auth'
 
-    $Namespace = $Namespace.Trim('/')
-    $authNamespace = $Session.Namespace.Trim('/')
-
-    if (
-        $Namespace -cne $authNamespace -and
-        -not $Namespace.StartsWith(
-            "$authNamespace/",
-            [StringComparison]::Ordinal
-        )
-    ) {
-        throw "Target namespace must be within $authNamespace."
+    if ($null -eq $response -or
+            -not $response.PSObject.Properties['data'] -or
+            $null -eq $response.data) {
+        throw "Unexpected Vault auth mount response for $Namespace."
     }
 
-    $headers = @{
-        'X-Vault-Token'     = $Session.Token
-        'X-Vault-Namespace' = $Namespace
+    $mount = $response.data.PSObject.Properties['approle/']
+
+    if ($null -ne $mount) {
+        return $mount.Value
     }
 
-    $baseUri = "$($Session.Address)/v1"
-
-    # Retrieve existing authentication methods.
-
-    try {
-        $response = Invoke-RestMethod `
-            -Method GET `
-            -Uri "$baseUri/sys/auth" `
-            -Headers $headers `
-            -TimeoutSec 30 `
-            -MaximumRedirection 0 `
-            -ErrorAction Stop
-    }
-    catch {
-        throw "Failed to retrieve authentication methods in $Namespace."
-    }
-
-    $authMethods = $response
-
-    if ($response.PSObject.Properties['data']) {
-        $authMethods = $response.data
-    }
-
-    $existingMount = $authMethods.PSObject.Properties["$AuthMount/"]
-
-    if ($existingMount) {
-
-        if ($existingMount.Value.type -ne 'approle') {
-            throw "Auth mount $AuthMount exists but is not AppRole."
-        }
-
-        Write-Verbose "AppRole already enabled in $Namespace."
-        return
-    }
-
-    $body = @{
-        type        = 'approle'
-        description = 'OpenTofu platform automation authentication'
-    } | ConvertTo-Json -Compress
-
-    if ($PSCmdlet.ShouldProcess(
-            "$Namespace/$AuthMount",
-            'Enable AppRole authentication'
-        )) {
-        try {
-            Invoke-RestMethod `
-                -Method POST `
-                -Uri "$baseUri/sys/auth/$AuthMount" `
-                -Headers $headers `
-                -ContentType 'application/json' `
-                -Body $body `
-                -TimeoutSec 30 `
-                -MaximumRedirection 0 `
-                -ErrorAction Stop | Out-Null
-
-            Write-Host "Enabled AppRole authentication in $Namespace."
-        }
-        catch {
-            throw "Failed to enable AppRole authentication in $Namespace."
-        }
-    }
+    return $null
 }
 
-function Set-VaultAppRole {
-    [CmdletBinding(SupportsShouldProcess)]
+function Assert-VaultAppRoleConfiguration {
+    [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [psobject]$Session,
+        [psobject]$Response,
 
         [Parameter(Mandatory)]
-        [string]$Namespace,
-
-        [Parameter(Mandatory)]
-        [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')]
         [string]$RoleName,
 
         [Parameter(Mandatory)]
-        [string[]]$Policies,
-
-        [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]*$')]
-        [string]$AuthMount = 'approle',
-
-        [ValidateRange(60, 86400)]
-        [int]$TokenTtl = 900,
-
-        [ValidateRange(60, 86400)]
-        [int]$TokenMaxTtl = 1800,
-
-        [ValidateRange(60, 2592000)]
-        [int]$SecretIdTtl = 604800,
-
-        [ValidateRange(0, 10000)]
-        [int]$SecretIdNumUses = 0
+        [string]$PolicyName
     )
 
-    $ErrorActionPreference = 'Stop'
-
-    $Namespace = $Namespace.Trim('/')
-    $authNamespace = $Session.Namespace.Trim('/')
-
-    if (
-        $Namespace -cne $authNamespace -and
-        -not $Namespace.StartsWith(
-            "$authNamespace/",
-            [StringComparison]::Ordinal
-        )
-    ) {
-        throw "Target namespace must be within $authNamespace."
+    if (-not $Response.PSObject.Properties['data'] -or
+            $null -eq $Response.data) {
+        throw "Vault returned no configuration for AppRole '$RoleName'."
     }
 
-    if ($TokenTtl -gt $TokenMaxTtl) {
-        throw 'TokenTtl cannot exceed TokenMaxTtl.'
+    $data = $Response.data
+
+    $expected = [ordered]@{
+        bind_secret_id     = $true
+        secret_id_num_uses = 0
+        secret_id_ttl      = 604800
+        token_ttl          = 900
+        token_max_ttl      = 1800
+        token_num_uses     = 0
+        token_period       = 0
     }
 
-    foreach ($policy in $Policies) {
-        if ($policy -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_-]*$') {
-            throw "Invalid policy name: $policy"
-        }
-
-        if ($policy -eq 'root') {
-            throw 'Root policy cannot be assigned to an automation AppRole.'
+    foreach ($field in $expected.Keys) {
+        if (-not $data.PSObject.Properties[$field] -or
+                $data.$field -ne $expected[$field]) {
+            throw "AppRole '$RoleName' has unexpected '$field'. Review its configuration before changing it."
         }
     }
 
-    $headers = @{
-        'X-Vault-Token'     = $Session.Token
-        'X-Vault-Namespace' = $Namespace
+    $policies = @(
+    $data.token_policies |
+            Where-Object { $_ -cne 'default' } |
+            Select-Object -Unique
+    )
+
+    if ($policies.Count -ne 1 -or $policies[0] -cne $PolicyName) {
+        throw "AppRole '$RoleName' must reference policy '$PolicyName' only (apart from the default policy)."
     }
 
-    $baseUri = "$($Session.Address)/v1"
-    $roleUri = "$baseUri/auth/$AuthMount/role/$RoleName"
-
-    # Verify that all requested policies exist.
-
-    foreach ($policy in $Policies) {
-        try {
-            Invoke-RestMethod `
-                -Method GET `
-                -Uri "$baseUri/sys/policies/acl/$policy" `
-                -Headers $headers `
-                -TimeoutSec 30 `
-                -MaximumRedirection 0 `
-                -ErrorAction Stop | Out-Null
-        }
-        catch {
-            throw "Unable to verify policy $policy in $Namespace."
-        }
-    }
-
-    # Define the desired AppRole configuration.
-
-    $desired = @{
-        bind_secret_id          = $true
-        token_policies          = @($Policies | Sort-Object -Unique)
-        token_ttl               = $TokenTtl
-        token_max_ttl           = $TokenMaxTtl
-        token_explicit_max_ttl  = $TokenMaxTtl
-        token_num_uses          = 0
-        token_type              = 'service'
-        token_no_default_policy = $false
-        token_period            = 0
-        secret_id_ttl           = $SecretIdTtl
-        secret_id_num_uses      = $SecretIdNumUses
-    }
-
-    # Retrieve the existing AppRole.
-
-    $existing = $null
-
-    try {
-        $response = Invoke-RestMethod `
-            -Method GET `
-            -Uri $roleUri `
-            -Headers $headers `
-            -TimeoutSec 30 `
-            -MaximumRedirection 0 `
-            -ErrorAction Stop
-
-        $existing = $response.data
-    }
-    catch {
-        $response = $_.Exception.Response
-
-        if (
-            $null -eq $response -or
-            [int]$response.StatusCode -ne 404
-        ) {
-            throw "Failed to retrieve AppRole $RoleName."
-        }
-    }
-
-    # Compare existing configuration with desired state.
-
-    if ($null -ne $existing) {
-
-        $changesRequired = $false
-
-        foreach ($key in $desired.Keys) {
-
-            $property = $existing.PSObject.Properties[$key]
-
-            if (-not $property) {
-                $changesRequired = $true
-                break
-            }
-
-            if ($key -eq 'token_policies') {
-
-                $currentPolicies = @(
-                    $property.Value |
-                        Sort-Object -Unique
-                )
-
-                $desiredPolicies = @(
-                    $desired[$key] |
-                        Sort-Object -Unique
-                )
-
-                if (
-                    ($currentPolicies -join ',') -cne
-                    ($desiredPolicies -join ',')
-                ) {
-                    $changesRequired = $true
-                    break
-                }
-            }
-            elseif ($property.Value -ne $desired[$key]) {
-                $changesRequired = $true
-                break
-            }
-        }
-
-        if (-not $changesRequired) {
-            Write-Verbose "AppRole already compliant: $RoleName"
-            return
-        }
-    }
-
-    $action = if ($null -eq $existing) {
-        'Create Vault AppRole'
-    }
-    else {
-        'Update Vault AppRole'
-    }
-
-    if ($PSCmdlet.ShouldProcess(
-            "$Namespace/$RoleName",
-            $action
-        )) {
-        try {
-            Invoke-RestMethod `
-                -Method POST `
-                -Uri $roleUri `
-                -Headers $headers `
-                -ContentType 'application/json' `
-                -Body ($desired | ConvertTo-Json -Depth 10 -Compress) `
-                -TimeoutSec 30 `
-                -MaximumRedirection 0 `
-                -ErrorAction Stop | Out-Null
-
-            Write-Host "Reconciled AppRole: $Namespace/$RoleName"
-        }
-        catch {
-            throw "Failed to configure AppRole $RoleName."
-        }
+    if ($data.token_type -notin @('service', 'default-service')) {
+        throw "AppRole '$RoleName' must issue revocable service tokens."
     }
 }
 
@@ -310,49 +92,154 @@ function Initialize-VaultServiceAppRole {
         [psobject]$Session,
 
         [Parameter(Mandatory)]
-        [string]$Namespace,
-
-        [string]$AuthMount = 'approle'
+        [string]$Namespace
     )
 
     $ErrorActionPreference = 'Stop'
 
-    Initialize-VaultAppRoleAuth `
-        -Session $Session `
-        -Namespace $Namespace `
-        -AuthMount $AuthMount `
-        -WhatIf:$WhatIfPreference
+    Assert-VaultNamespace -Session $Session -Namespace $Namespace
 
-    if ($WhatIfPreference) {
-        Write-Host 'Dry run: AppRole reconciliation deferred.'
-        Write-Host 'Planned role: buildkite-deployment'
-        Write-Host 'Planned role: configuration-sync'
-        return
+    $parent = ([string]$Session.Namespace).Trim('/')
+
+    if ($Namespace -cnotmatch (
+    '^' + [regex]::Escape($parent) +
+            '/opentofu-services/[a-z][a-z0-9-]{0,62}/(dev|prd)$'
+    )) {
+        throw 'AppRoles must be provisioned in a service environment namespace.'
     }
 
-    # Deployment pipeline identity.
-
-    Set-VaultAppRole `
+    $mount = Get-VaultAppRoleAuthMount `
         -Session $Session `
-        -Namespace $Namespace `
-        -RoleName 'buildkite-deployment' `
-        -Policies @('opentofu-deployment') `
-        -AuthMount $AuthMount `
-        -TokenTtl 900 `
-        -TokenMaxTtl 1800 `
-        -SecretIdTtl 604800 `
-        -SecretIdNumUses 0
+        -Namespace $Namespace
 
-    # Environment configuration synchronisation identity.
+    if ($null -ne $mount) {
+        if ($mount.type -cne 'approle') {
+            throw "Existing auth mount '$Namespace/approle' is not an AppRole mount."
+        }
 
-    Set-VaultAppRole `
-        -Session $Session `
-        -Namespace $Namespace `
-        -RoleName 'configuration-sync' `
-        -Policies @('configuration-sync') `
-        -AuthMount $AuthMount `
-        -TokenTtl 900 `
-        -TokenMaxTtl 1800 `
-        -SecretIdTtl 604800 `
-        -SecretIdNumUses 0
+        Write-Host "[OK] Vault AppRole auth already enabled: $Namespace"
+    }
+    else {
+        if (-not $PSCmdlet.ShouldProcess(
+                "$Namespace/approle",
+                'Enable AppRole authentication'
+        )) {
+            return
+        }
+
+        Invoke-VaultApi `
+            -Session $Session `
+            -Namespace $Namespace `
+            -Method POST `
+            -Path 'sys/auth/approle' `
+            -Body @{ type = 'approle' } |
+                Out-Null
+
+        $mount = Get-VaultAppRoleAuthMount `
+            -Session $Session `
+            -Namespace $Namespace
+
+        if ($null -eq $mount -or $mount.type -cne 'approle') {
+            throw "Unable to verify AppRole auth mount: $Namespace"
+        }
+
+        Write-Host "[OK] Vault AppRole auth enabled: $Namespace"
+    }
+
+    $roles = [ordered]@{
+        'buildkite-deployment' = 'opentofu-deployment'
+        'configuration-sync'   = 'configuration-sync'
+    }
+
+    foreach ($roleName in $roles.Keys) {
+        $policyName = $roles[$roleName]
+        $path = "auth/approle/role/$roleName"
+        $target = "$Namespace/$roleName"
+
+        $existing = Invoke-VaultApi `
+            -Session $Session `
+            -Namespace $Namespace `
+            -Method GET `
+            -Path $path `
+            -Allow404
+
+        if ($null -ne $existing) {
+            Assert-VaultAppRoleConfiguration `
+                -Response $existing `
+                -RoleName $roleName `
+                -PolicyName $policyName
+
+            Write-Host "[OK] Vault AppRole unchanged: $target"
+            continue
+        }
+
+        if (-not $PSCmdlet.ShouldProcess(
+                $target,
+                'Create Vault service AppRole'
+        )) {
+            continue
+        }
+
+        $body = @{
+            bind_secret_id          = $true
+            secret_id_num_uses      = 0
+            secret_id_ttl           = '168h'
+            token_policies          = @($policyName)
+            token_ttl               = '15m'
+            token_max_ttl           = '30m'
+            token_num_uses          = 0
+            token_no_default_policy = $false
+            token_type              = 'service'
+        }
+
+        Invoke-VaultApi `
+            -Session $Session `
+            -Namespace $Namespace `
+            -Method POST `
+            -Path $path `
+            -Body $body |
+                Out-Null
+
+        $verified = Invoke-VaultApi `
+            -Session $Session `
+            -Namespace $Namespace `
+            -Method GET `
+            -Path $path
+
+        if ($null -eq $verified) {
+            throw "Unable to verify new AppRole: $target"
+        }
+
+        Assert-VaultAppRoleConfiguration `
+            -Response $verified `
+            -RoleName $roleName `
+            -PolicyName $policyName
+
+        Write-Host "[OK] Vault AppRole provisioned: $target"
+    }
+}
+
+# Explicit compatibility function for the existing orchestrator.
+# Do not replace this with a local-scope alias.
+function Initialize-VaultServiceAppRoles {
+    [CmdletBinding(SupportsShouldProcess)]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+            'PSUseSingularNouns',
+            '',
+            Justification = 'Compatibility with existing onboarding orchestrator.'
+    )]
+    param(
+        [Parameter(Mandatory)]
+        [psobject]$Session,
+
+        [Parameter(Mandatory)]
+        [string]$Namespace
+    )
+
+    if ($PSCmdlet.ShouldProcess($Namespace, 'Ensure service AppRoles')) {
+        Initialize-VaultServiceAppRole `
+            -Session $Session `
+            -Namespace $Namespace `
+            -Confirm:$false
+    }
 }
