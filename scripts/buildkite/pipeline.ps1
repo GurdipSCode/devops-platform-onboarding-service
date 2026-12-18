@@ -184,7 +184,7 @@ function Initialize-BuildkitePipeline {
 
     # Generate pipeline name.
 
-    $pipelineName = "terraform-deploy-$Provider-$Environment"
+    $pipelineName = "devops-terraform-services-$Provider"
     $pipelineSlug = $pipelineName
 
     # Generate independent Vault secret references.
