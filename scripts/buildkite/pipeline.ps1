@@ -1,4 +1,4 @@
-﻿#requires -Version 7.2
+#requires -Version 7.2
 
 Set-StrictMode -Version Latest
 
@@ -175,7 +175,7 @@ function Initialize-BuildkitePipeline {
         [ValidatePattern('^[a-zA-Z0-9._/-]+$')]
         [string]$DefaultBranch = 'main',
 
-        [string]$PipelineFile = '.buildkite/pipeline.yml'
+        [sgit tring]$PipelineFile = '.buildkite/pipeline.yml'
     )
 
     $ErrorActionPreference = 'Stop'
@@ -466,4 +466,5 @@ steps:
 }
 finally {
     $token = $null
+}
 }
