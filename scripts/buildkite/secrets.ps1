@@ -79,31 +79,207 @@ function Get-BuildkiteClusterSecret {
     return $null
 }
 
-function Assert-BuildkiteSecretPolicy {
+function ConvertFrom-BuildkiteManagedSecretPolicy {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyString()]
+        [string]$Policy
+    )
+
+    # Deliberately accept only our single-rule, three-scalar policy. Unknown
+    # YAML structures must not be interpreted as safe to overwrite.
+    $claims = @{}
+    $indent = 0
+
+    foreach ($rawLine in ($Policy -split '\r?\n')) {
+        $line = $rawLine.TrimEnd()
+
+        if ([string]::IsNullOrWhiteSpace($line) -or
+                $line.TrimStart().StartsWith('#')) {
+            continue
+        }
+
+        if ($claims.Count -eq 0) {
+            if ($line -cnotmatch '^-(?<gap> +)(?<claim>pipeline_slug|build_branch|cluster_queue_id): +(?<scalar>.+)$') {
+                return $null
+            }
+            $indent = 1 + $Matches['gap'].Length
+        }
+        else {
+            if ($line -cnotmatch '^(?<gap> +)(?<claim>pipeline_slug|build_branch|cluster_queue_id): +(?<scalar>.+)$') {
+                return $null
+            }
+            if ($Matches['gap'].Length -ne $indent) {
+                return $null
+            }
+        }
+
+        $claim = $Matches['claim']
+        $scalar = $Matches['scalar'].Trim()
+
+        if ($claims.ContainsKey($claim)) {
+            return $null
+        }
+
+        # Accept quoted or plain simple values, without YAML escapes,
+        # wildcards, tags, anchors, arrays, aliases or additional rules.
+        if ($scalar -cnotmatch '^(?<quote>["'']?)(?<value>[a-zA-Z0-9._/-]+)\k<quote>$') {
+            return $null
+        }
+
+        $value = $Matches['value']
+        $quote = $Matches['quote']
+
+        if ($quote -eq '' -and
+                ($value -match '^(null|true|false|yes|no|on|off|y|n|\.nan|[+-]?\.inf)$' -or
+                        $value -match '^[+-]?[0-9]+(\.[0-9]+)?$')) {
+            return $null
+        }
+
+        $claims[$claim] = $value
+    }
+
+    if ($claims.Count -ne 3) {
+        return $null
+    }
+
+    return $claims
+}
+
+function Get-BuildkiteSecretPolicyState {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [psobject]$Secret,
 
         [Parameter(Mandatory)]
-        [string]$ExpectedPolicy
+        [string]$ExpectedPolicy,
+
+        [Parameter(Mandatory)]
+        [string]$LegacyPipelineSlug
     )
 
-    $current = (
-    [string]$Secret.policy
-    ).Replace("`r`n", "`n").Trim()
-
-    $expected = $ExpectedPolicy.Replace(
-            "`r`n",
-            "`n"
-    ).Trim()
-
-    if ($current -cne $expected) {
-        throw (
-        "Access policy drift detected for $($Secret.key). " +
-                'Manual review is required.'
-        )
+    $policyProperty = $Secret.PSObject.Properties['policy']
+    $current = if ($policyProperty) {
+        ConvertFrom-BuildkiteManagedSecretPolicy -Policy ([string]$policyProperty.Value)
     }
+
+    $expected = ConvertFrom-BuildkiteManagedSecretPolicy -Policy $ExpectedPolicy
+
+    if ($null -eq $expected) {
+        throw 'Generated Buildkite access policy is invalid.'
+    }
+
+    if ($null -eq $current) {
+        Write-Warning "Unrecognised access policy structure for $($Secret.key). Manual review required."
+        throw 'Unsupported existing Buildkite access policy.'
+    }
+
+    if ($current.build_branch -cne $expected.build_branch -or
+            $current.cluster_queue_id -cne $expected.cluster_queue_id) {
+        Write-Warning "Branch or queue policy drift for $($Secret.key). Manual review required."
+        throw 'Existing Buildkite access policy has an unexpected branch or queue.'
+    }
+
+    if ($current.pipeline_slug -ceq $expected.pipeline_slug) {
+        return 'Compliant'
+    }
+
+    if ($current.pipeline_slug -ceq $LegacyPipelineSlug) {
+        return 'Migrate'
+    }
+
+    Write-Warning "Unexpected pipeline access policy for $($Secret.key). Manual review required."
+    throw 'Existing Buildkite access policy references an unexpected pipeline.'
+}
+
+function Set-BuildkiteClusterSecretPolicy {
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Organisation,
+
+        [Parameter(Mandatory)]
+        [guid]$ClusterId,
+
+        [Parameter(Mandatory)]
+        [psobject]$Secret,
+
+        [Parameter(Mandatory)]
+        [string]$AccessPolicy,
+
+        [Parameter(Mandatory)]
+        [string]$LegacyPipelineSlug,
+
+        [Parameter(Mandatory)]
+        [string]$Token
+    )
+
+    $ErrorActionPreference = 'Stop'
+
+    $secretId = [guid]::Empty
+    if (-not [guid]::TryParse([string]$Secret.id, [ref]$secretId) -or
+            $secretId -eq [guid]::Empty) {
+        throw 'Buildkite returned an invalid secret identifier.'
+    }
+
+    if (-not $PSCmdlet.ShouldProcess(
+            "$Organisation/$ClusterId/$($Secret.key)",
+            'Update Buildkite secret access policy only'
+    )) {
+        return $false
+    }
+
+    $path = "organizations/$Organisation/clusters/$ClusterId/secrets/$secretId"
+
+    # Recheck the secret immediately before writing, so unexpected policy
+    # changes since discovery cause a failure rather than an overwrite.
+    $latest = Invoke-BuildkiteApi -Method GET -Path $path -Token $Token
+
+    if ($null -eq $latest -or
+            [string]$latest.id -ne $secretId.ToString() -or
+            $latest.key -cne $Secret.key) {
+        throw 'Buildkite secret identity changed during policy reconciliation.'
+    }
+
+    $state = Get-BuildkiteSecretPolicyState `
+        -Secret $latest `
+        -ExpectedPolicy $AccessPolicy `
+        -LegacyPipelineSlug $LegacyPipelineSlug
+
+    if ($state -eq 'Compliant') {
+        Write-Host "Buildkite secret access policy already compliant: $($Secret.key)"
+        return $false
+    }
+
+    # The PUT endpoint updates metadata; the separate /value endpoint
+    # would rotate the credential and must never be called here.
+    Invoke-BuildkiteApi `
+        -Method PUT `
+        -Path $path `
+        -Token $Token `
+        -Body @{ policy = $AccessPolicy } | Out-Null
+
+    $verified = Invoke-BuildkiteApi -Method GET -Path $path -Token $Token
+
+    if ($null -eq $verified -or
+            [string]$verified.id -ne $secretId.ToString() -or
+            $verified.key -cne $Secret.key) {
+        throw 'Unable to verify Buildkite secret identity after policy update.'
+    }
+
+    $verifiedState = Get-BuildkiteSecretPolicyState `
+        -Secret $verified `
+        -ExpectedPolicy $AccessPolicy `
+        -LegacyPipelineSlug $LegacyPipelineSlug
+
+    if ($verifiedState -cne 'Compliant') {
+        throw 'Buildkite secret access policy update could not be verified.'
+    }
+
+    Write-Host "Updated Buildkite secret access policy: $($Secret.key)"
+    return $true
 }
 
 function New-BuildkiteClusterSecret {
@@ -234,8 +410,22 @@ function Publish-BuildkiteAppRoleSecret {
         }
     }
 
+    $expectedPipelineSlug = "devops-terraform-services-$Provider".ToLowerInvariant()
+    $legacyPipelineSlug = "terraform-deploy-$Provider-$Environment".ToLowerInvariant()
+
     if ([string]::IsNullOrWhiteSpace($PipelineSlug)) {
-        $PipelineSlug = "devops-terraform-services-$Provider"
+        $PipelineSlug = $expectedPipelineSlug
+    }
+    elseif ($PipelineSlug -cne $expectedPipelineSlug) {
+        throw "Expected deployment pipeline slug: $expectedPipelineSlug. Check the onboarding pipeline configuration."
+    }
+
+    if ($Environment -eq 'prd' -and $Branch -cne 'main') {
+        throw 'Production deployment secrets must be restricted to main.'
+    }
+
+    if ($ClusterId -eq [guid]::Empty -or $QueueId -eq [guid]::Empty) {
+        throw 'Cluster and queue identifiers must not be empty GUIDs.'
     }
 
     # Generate separate secret names.
@@ -279,6 +469,7 @@ function Publish-BuildkiteAppRoleSecret {
     $roleIdCreated = $false
     $secretIdCreated = $false
     $secretPublishAttempted = $false
+    $policiesUpdated = 0
     $stage = 'Retrieve Buildkite management token'
 
     try {
@@ -304,48 +495,77 @@ function Publish-BuildkiteAppRoleSecret {
             -SecretKey $secretIdKey `
             -Token $token
 
-        $stage = 'Verify existing access policies'
-        # Verify existing access policies.
+        # A SecretID without a Role ID remains a manual reconciliation.
+        if ($existingSecretId -and -not $existingRoleId) {
+            $stage = 'Validate existing credential pair'
+            Write-Warning "SecretID exists without its Role ID: $secretIdKey."
+            throw 'Manual credential reconciliation is required.'
+        }
 
-        foreach ($existing in @(
-            $existingRoleId
-            $existingSecretId
-        )) {
+        # Preflight both policies before modifying either secret.
+        $stage = 'Validate existing access policies'
+        $pendingPolicyUpdates = @()
 
-            if ($null -ne $existing) {
+        foreach ($existing in @($existingRoleId, $existingSecretId)) {
+            if ($null -eq $existing) {
+                continue
+            }
 
-                Assert-BuildkiteSecretPolicy `
-                    -Secret $existing `
-                    -ExpectedPolicy $accessPolicy
+            $stage = "Validate access policy for $($existing.key)"
+            $state = Get-BuildkiteSecretPolicyState `
+                -Secret $existing `
+                -ExpectedPolicy $accessPolicy `
+                -LegacyPipelineSlug $legacyPipelineSlug
+
+            if ($state -ceq 'Compliant') {
+                Write-Host "Buildkite secret access policy already compliant: $($existing.key)"
+            }
+            else {
+                $pendingPolicyUpdates += $existing
             }
         }
 
-        # Do not overwrite an existing credential pair.
+        foreach ($existing in $pendingPolicyUpdates) {
+            $stage = "Reconcile access policy for $($existing.key)"
 
+            if (-not $PSCmdlet.ShouldProcess(
+                    "$Organisation/$ClusterId/$($existing.key)",
+                    "Migrate access policy to $PipelineSlug"
+            )) {
+                return
+            }
+
+            $updated = Set-BuildkiteClusterSecretPolicy `
+                -Organisation $Organisation `
+                -ClusterId $ClusterId `
+                -Secret $existing `
+                -AccessPolicy $accessPolicy `
+                -LegacyPipelineSlug $legacyPipelineSlug `
+                -Token $token `
+                -Confirm:$false
+
+            if ($updated) {
+                $policiesUpdated++
+            }
+        }
+
+        # Do not overwrite an existing credential pair. Policy changes
+        # do not imply a credential rotation.
         if ($existingRoleId -and $existingSecretId) {
-
             Write-Host "Buildkite Role ID exists: $roleIdKey"
             Write-Host "Buildkite SecretID exists: $secretIdKey"
+            Write-Host "Buildkite AppRole credential values retained."
 
             return [pscustomobject]@{
-                Organisation = $Organisation
-                ClusterId    = $ClusterId
-                Namespace    = $namespace
-                RoleName     = $RoleName
-                RoleIdKey    = $roleIdKey
-                SecretIdKey  = $secretIdKey
-                Created      = $false
+                Organisation    = $Organisation
+                ClusterId       = $ClusterId
+                Namespace       = $namespace
+                RoleName        = $RoleName
+                RoleIdKey       = $roleIdKey
+                SecretIdKey     = $secretIdKey
+                PoliciesUpdated = $policiesUpdated
+                Created         = $false
             }
-        }
-
-        # A SecretID without its corresponding Role ID
-        # requires manual reconciliation.
-
-        if ($existingSecretId -and -not $existingRoleId) {
-            throw (
-            "SecretID exists without its Role ID: $secretIdKey. " +
-                    'Manual credential reconciliation is required.'
-            )
         }
 
         $stage = 'Read and validate Vault AppRole configuration'
@@ -551,6 +771,7 @@ function Publish-BuildkiteAppRoleSecret {
             SecretIdKey     = $secretIdKey
             RoleIdCreated   = $roleIdCreated
             SecretIdCreated = $secretIdCreated
+            PoliciesUpdated = $policiesUpdated
             Created         = $true
         }
     }
@@ -624,6 +845,10 @@ function Publish-BuildkiteAppRoleSecret {
             'Role ID was published but SecretID provisioning ' +
                     'did not complete. The Role ID has been retained.'
             )
+        }
+
+        if ($policiesUpdated -gt 0) {
+            Write-Warning "$policiesUpdated access policy update(s) completed before the failure. Rerun onboarding to reconcile the remaining policy."
         }
 
         throw "Buildkite AppRole secret provisioning failed at stage: $stage (HTTP $status)."
