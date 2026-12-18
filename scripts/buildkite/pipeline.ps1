@@ -197,11 +197,7 @@ function Initialize-BuildkitePipeline {
     $token = $null
 
     try {
-        # Retrieve Buildkite management credentials from Vault.
-
-        $token = Get-BuildkiteManagementToken -Session $Session -SourceNamespace $SourceNamespace
-
-        # Validate Vault address.
+        # Validate Vault address before any token is sent to it.
 
         $vaultAddress = $Session.Address.TrimEnd('/')
         $parsedUri = $null
@@ -213,6 +209,10 @@ function Initialize-BuildkitePipeline {
             $parsedUri.Fragment) {
             throw 'Vault address must be a valid HTTP or HTTPS URL.'
         }
+
+        # Retrieve Buildkite management credentials from Vault.
+
+        $token = Get-BuildkiteManagementToken -Session $Session -SourceNamespace $SourceNamespace
 
         # Escape values for YAML single-quoted strings.
 
@@ -369,3 +369,4 @@ steps:
         $token = $null
     }
 }
+
