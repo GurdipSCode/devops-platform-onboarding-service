@@ -100,3 +100,30 @@ function Clear-PlatformEnvironment {
     param([string[]]$Names)
     foreach ($name in $Names) { [Environment]::SetEnvironmentVariable($name,$null,'Process') }
 }
+
+# Compatibility with scripts previously renamed by PSScriptAnalyzer.
+function Get-VaultKvMetadatum {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Session,
+        [Parameter(Mandatory)][string]$Namespace,
+        [Parameter(Mandatory)][string]$Path,
+        [string]$MountPath = 'kv',
+        [switch]$Allow404
+    )
+
+    Get-VaultKvMetadata @PSBoundParameters
+}
+
+function Assert-VaultKvField {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [System.Collections.IDictionary]$Data,
+        [Parameter(Mandatory)]
+        [Alias('Field')]
+        [string[]]$Fields
+    )
+
+    Assert-VaultKvFields @PSBoundParameters
+}
