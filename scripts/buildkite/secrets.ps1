@@ -54,18 +54,48 @@ function Get-BuildkiteClusterSecret {
 
     do {
 
+        $response = Invoke-BuildkiteApi `
+            -Method GET `
+            -Path "${path}?page=$page&per_page=$pageSize" `
+            -Token $Token
+
+        # Invoke-RestMethod can emit the entire JSON array as one
+        # pipeline object. Enumerate both normal and wrapped arrays.
         $secrets = @(
-            Invoke-BuildkiteApi `
-                -Method GET `
-                -Path "${path}?page=$page&per_page=$pageSize" `
-                -Token $Token
+        foreach ($entry in $response) {
+            foreach ($secret in $entry) {
+                if ($null -eq $secret) {
+                    continue
+                }
+
+                # Never allow member enumeration on a collection
+                # to masquerade as a matching secret.
+                $keyProperty = $secret.PSObject.Properties['key']
+                if ($null -eq $keyProperty -or
+                        $keyProperty.Value -isnot [string] -or
+                        [string]::IsNullOrWhiteSpace($keyProperty.Value)) {
+                    throw 'Unexpected Buildkite secret list response: expected individual secret metadata objects.'
+                }
+
+                $secret
+            }
+        }
         )
 
+        $matchingSecrets = @(
         foreach ($secret in $secrets) {
-
             if ($secret.key -ceq $SecretKey) {
-                return $secret
+                $secret
             }
+        }
+        )
+
+        if ($matchingSecrets.Count -gt 1) {
+            throw "Buildkite returned duplicate secret metadata for $SecretKey."
+        }
+
+        if ($matchingSecrets.Count -eq 1) {
+            return $matchingSecrets[0]
         }
 
         $page++
