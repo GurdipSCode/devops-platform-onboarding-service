@@ -6,8 +6,8 @@ function Assert-HttpsUri {
     param([Parameter(Mandatory)][string]$Uri)
     $parsed = $null
     if (-not [uri]::TryCreate($Uri,[UriKind]::Absolute,[ref]$parsed) -or
-        $parsed.Scheme -notin @('http','https') -or
-        -not $parsed.Host -or $parsed.UserInfo) {
+            $parsed.Scheme -notin @('http','https') -or
+            -not $parsed.Host -or $parsed.UserInfo) {
         throw 'A valid HTTP or HTTPS URI is required.'
     }
 }
@@ -16,7 +16,7 @@ function Assert-VaultNamespace {
     param([Parameter(Mandatory)]$Session,[Parameter(Mandatory)][string]$Namespace)
     $parent = ([string]$Session.Namespace).Trim('/')
     if ($Namespace -notmatch '^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$' -or
-        -not $parent -or ($Namespace -cne $parent -and -not $Namespace.StartsWith("$parent/",[StringComparison]::Ordinal))) {
+            -not $parent -or ($Namespace -cne $parent -and -not $Namespace.StartsWith("$parent/",[StringComparison]::Ordinal))) {
         throw 'Namespace is outside the authorised session namespace.'
     }
 }
@@ -24,8 +24,8 @@ function Assert-VaultNamespace {
 function Invoke-PlatformApi {
     [CmdletBinding()]
     param([Parameter(Mandatory)][ValidateSet('GET','POST','PUT','PATCH','DELETE','LIST')][string]$Method,
-          [Parameter(Mandatory)][string]$Uri,[hashtable]$Headers=@{},$Body=$null,
-          [switch]$Allow404,[int]$TimeoutSec=30)
+        [Parameter(Mandatory)][string]$Uri,[hashtable]$Headers=@{},$Body=$null,
+        [switch]$Allow404,[int]$TimeoutSec=30)
     Assert-HttpsUri -Uri $Uri
     $argsMap = @{Uri=$Uri;Headers=$Headers;TimeoutSec=$TimeoutSec;MaximumRedirection=0;ErrorAction='Stop'}
     if ($Method -eq 'LIST') { $argsMap.CustomMethod='LIST' } else { $argsMap.Method=$Method }
@@ -42,7 +42,7 @@ function Invoke-PlatformApi {
 function Invoke-VaultApi {
     [CmdletBinding()]
     param([Parameter(Mandatory)]$Session,[Parameter(Mandatory)][string]$Namespace,
-          [Parameter(Mandatory)][string]$Method,[Parameter(Mandatory)][string]$Path,$Body=$null,[switch]$Allow404)
+        [Parameter(Mandatory)][string]$Method,[Parameter(Mandatory)][string]$Path,$Body=$null,[switch]$Allow404)
     Assert-VaultNamespace -Session $Session -Namespace $Namespace
     Assert-HttpsUri -Uri $Session.Address
     if (-not $Session.Token) { throw 'Vault session token is missing.' }
@@ -84,7 +84,7 @@ function Get-ServiceNaming {
     param([string]$Provider,[string]$Environment,[string]$ParentNamespace='DevOps/opentofu-services')
     if ($Provider -cnotmatch '^[a-z][a-z0-9-]{0,62}$' -or $Environment -notin @('dev','prd')) { throw 'Invalid provider or environment.' }
     $prefix="devops_terraform_services_${Provider}_${Environment}".Replace('-','_').ToLowerInvariant()
-    [pscustomobject]@{Provider=$Provider;Environment=$Environment;Namespace="$ParentNamespace/$Provider/$Environment";MountPath='kv';ConfigurationPath='config';MappingsPath='mappings';BackendPath='backend';ProviderSecretPath="providers/$Provider";DeploymentPolicy='opentofu-deployment';ConfigurationPolicy='configuration-sync';DeploymentRole='buildkite-deployment';ConfigurationRole='configuration-sync';PipelineName="terraform-deploy-$Provider-$Environment";PipelineSlug="terraform-deploy-$Provider-$Environment";RoleIdKey="${prefix}_roleid";SecretIdKey="${prefix}_secretid";ConfigRoleIdKey="${prefix}_config_roleid";ConfigSecretIdKey="${prefix}_config_secretid"}
+    [pscustomobject]@{Provider=$Provider;Environment=$Environment;Namespace="$ParentNamespace/$Provider/$Environment";MountPath='kv';ConfigurationPath='config';MappingsPath='mappings';BackendPath='backend';ProviderSecretPath="providers/$Provider";DeploymentPolicy='opentofu-deployment';ConfigurationPolicy='configuration-sync';DeploymentRole='buildkite-deployment';ConfigurationRole='configuration-sync';PipelineName="devops-terraform-services-$Provider";PipelineSlug="devops-terraform-services-$Provider";RoleIdKey="${prefix}_roleid";SecretIdKey="${prefix}_secretid";ConfigRoleIdKey="${prefix}_config_roleid";ConfigSecretIdKey="${prefix}_config_secretid"}
 }
 function New-SecurePassword {
     param([ValidateRange(16,1024)][int]$ByteLength=48)
@@ -99,31 +99,4 @@ function ConvertFrom-PlatformSecureString {
 function Clear-PlatformEnvironment {
     param([string[]]$Names)
     foreach ($name in $Names) { [Environment]::SetEnvironmentVariable($name,$null,'Process') }
-}
-
-# Compatibility with scripts previously renamed by PSScriptAnalyzer.
-function Get-VaultKvMetadatum {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]$Session,
-        [Parameter(Mandatory)][string]$Namespace,
-        [Parameter(Mandatory)][string]$Path,
-        [string]$MountPath = 'kv',
-        [switch]$Allow404
-    )
-
-    Get-VaultKvMetadata @PSBoundParameters
-}
-
-function Assert-VaultKvField {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)]
-        [System.Collections.IDictionary]$Data,
-        [Parameter(Mandatory)]
-        [Alias('Field')]
-        [string[]]$Fields
-    )
-
-    Assert-VaultKvFields @PSBoundParameters
 }
