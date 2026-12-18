@@ -17,7 +17,7 @@ function Get-BuildkiteAppRoleSecretName {
     )
 
     $prefix = (
-        "devops_terraform_services_${Provider}_${Environment}"
+    "devops_terraform_services_${Provider}_${Environment}"
     ).ToLowerInvariant().Replace('-', '_')
 
     return [pscustomobject]@{
@@ -48,8 +48,8 @@ function Get-BuildkiteClusterSecret {
     $pageSize = 100
 
     $path = (
-        "organizations/$Organisation/" +
-        "clusters/$ClusterId/secrets"
+    "organizations/$Organisation/" +
+            "clusters/$ClusterId/secrets"
     )
 
     do {
@@ -90,18 +90,18 @@ function Assert-BuildkiteSecretPolicy {
     )
 
     $current = (
-        [string]$Secret.policy
+    [string]$Secret.policy
     ).Replace("`r`n", "`n").Trim()
 
     $expected = $ExpectedPolicy.Replace(
-        "`r`n",
-        "`n"
+            "`r`n",
+            "`n"
     ).Trim()
 
     if ($current -cne $expected) {
         throw (
-            "Access policy drift detected for $($Secret.key). " +
-            'Manual review is required.'
+        "Access policy drift detected for $($Secret.key). " +
+                'Manual review is required.'
         )
     }
 }
@@ -147,8 +147,8 @@ function New-BuildkiteClusterSecret {
         $result = Invoke-BuildkiteApi `
             -Method POST `
             -Path (
-            "organizations/$Organisation/" +
-            "clusters/$ClusterId/secrets"
+        "organizations/$Organisation/" +
+                "clusters/$ClusterId/secrets"
         ) `
             -Token $Token `
             -Body $payload
@@ -224,18 +224,18 @@ function Publish-BuildkiteAppRoleSecret {
     foreach ($target in @($namespace, $SourceNamespace)) {
 
         if (
-            $target -cne $authNamespace -and
-            -not $target.StartsWith(
-                "$authNamespace/",
-                [StringComparison]::Ordinal
-            )
+        $target -cne $authNamespace -and
+                -not $target.StartsWith(
+                        "$authNamespace/",
+                        [StringComparison]::Ordinal
+                )
         ) {
             throw "Namespace $target is outside the authenticated namespace."
         }
     }
 
     if ([string]::IsNullOrWhiteSpace($PipelineSlug)) {
-        $PipelineSlug = "terraform-deploy-$Provider-$Environment"
+        $PipelineSlug = "devops-terraform-services-$Provider"
     }
 
     # Generate separate secret names.
@@ -263,8 +263,8 @@ function Publish-BuildkiteAppRoleSecret {
     }
 
     $roleUri = (
-        "$($Session.Address)/v1/auth/" +
-        "$AuthMount/role/$RoleName"
+    "$($Session.Address)/v1/auth/" +
+            "$AuthMount/role/$RoleName"
     )
 
     $token = $null
@@ -279,6 +279,7 @@ function Publish-BuildkiteAppRoleSecret {
     $roleIdCreated = $false
     $secretIdCreated = $false
     $secretPublishAttempted = $false
+    $stage = 'Retrieve Buildkite management token'
 
     try {
 
@@ -288,6 +289,7 @@ function Publish-BuildkiteAppRoleSecret {
             -Session $Session `
             -SourceNamespace $SourceNamespace
 
+        $stage = 'Discover existing Buildkite secrets'
         # Discover existing Buildkite secrets.
 
         $existingRoleId = Get-BuildkiteClusterSecret `
@@ -302,12 +304,13 @@ function Publish-BuildkiteAppRoleSecret {
             -SecretKey $secretIdKey `
             -Token $token
 
+        $stage = 'Verify existing access policies'
         # Verify existing access policies.
 
         foreach ($existing in @(
-                $existingRoleId
-                $existingSecretId
-            )) {
+            $existingRoleId
+            $existingSecretId
+        )) {
 
             if ($null -ne $existing) {
 
@@ -340,11 +343,12 @@ function Publish-BuildkiteAppRoleSecret {
 
         if ($existingSecretId -and -not $existingRoleId) {
             throw (
-                "SecretID exists without its Role ID: $secretIdKey. " +
-                'Manual credential reconciliation is required.'
+            "SecretID exists without its Role ID: $secretIdKey. " +
+                    'Manual credential reconciliation is required.'
             )
         }
 
+        $stage = 'Read and validate Vault AppRole configuration'
         # Verify the Vault AppRole configuration.
 
         $roleResponse = Invoke-RestMethod `
@@ -372,10 +376,11 @@ function Publish-BuildkiteAppRoleSecret {
         if (-not $PSCmdlet.ShouldProcess(
                 "$Organisation/$ClusterId/$PipelineSlug",
                 'Publish separate Vault AppRole secrets'
-            )) {
+        )) {
             return
         }
 
+        $stage = 'Retrieve Vault Role ID'
         # Retrieve the current Role ID.
 
         $roleResponse = Invoke-RestMethod `
@@ -392,6 +397,7 @@ function Publish-BuildkiteAppRoleSecret {
             throw 'Vault returned an empty Role ID.'
         }
 
+        $stage = 'Generate Vault SecretID'
         # Generate a new SecretID.
 
         $secretResponse = Invoke-RestMethod `
@@ -400,35 +406,36 @@ function Publish-BuildkiteAppRoleSecret {
             -Headers $vaultHeaders `
             -ContentType 'application/json' `
             -Body (@{
-                metadata = (
-                    @{
-                        organisation = $Organisation
-                        pipeline     = $PipelineSlug
-                        provider     = $Provider
-                        environment  = $Environment
-                        managed_by   = 'platform-onboarding-service'
-                    } | ConvertTo-Json -Compress
-                )
-            } | ConvertTo-Json -Compress) `
+            metadata = (
+            @{
+                organisation = $Organisation
+                pipeline     = $PipelineSlug
+                provider     = $Provider
+                environment  = $Environment
+                managed_by   = 'platform-onboarding-service'
+            } | ConvertTo-Json -Compress
+            )
+        } | ConvertTo-Json -Compress) `
             -TimeoutSec 30 `
             -MaximumRedirection 0 `
             -ErrorAction Stop
 
         $secretIdAccessor = [string](
-            $secretResponse.data.secret_id_accessor
+        $secretResponse.data.secret_id_accessor
         )
 
         $secretId = [string](
-            $secretResponse.data.secret_id
+        $secretResponse.data.secret_id
         )
 
         if (
-            [string]::IsNullOrWhiteSpace($secretId) -or
-            [string]::IsNullOrWhiteSpace($secretIdAccessor)
+        [string]::IsNullOrWhiteSpace($secretId) -or
+                [string]::IsNullOrWhiteSpace($secretIdAccessor)
         ) {
             throw 'Vault returned incomplete SecretID credentials.'
         }
 
+        $stage = 'Verify Vault AppRole authentication'
         # Verify authentication before publishing.
 
         try {
@@ -441,15 +448,15 @@ function Publish-BuildkiteAppRoleSecret {
             } `
                 -ContentType 'application/json' `
                 -Body (@{
-                    role_id   = $roleId
-                    secret_id = $secretId
-                } | ConvertTo-Json -Compress) `
+                role_id   = $roleId
+                secret_id = $secretId
+            } | ConvertTo-Json -Compress) `
                 -TimeoutSec 30 `
                 -MaximumRedirection 0 `
                 -ErrorAction Stop
 
             $testToken = [string](
-                $loginResponse.auth.client_token
+            $loginResponse.auth.client_token
             )
 
             if ([string]::IsNullOrWhiteSpace($testToken)) {
@@ -459,7 +466,7 @@ function Publish-BuildkiteAppRoleSecret {
             Write-Host 'Vault AppRole authentication verified.'
         }
         catch {
-            throw 'Generated Vault AppRole credentials failed verification.'
+            throw
         }
         finally {
 
@@ -482,8 +489,8 @@ function Publish-BuildkiteAppRoleSecret {
                 }
                 catch {
                     Write-Warning (
-                        'Unable to revoke verification token. ' +
-                        'Token TTL remains the fallback.'
+                    'Unable to revoke verification token. ' +
+                            'Token TTL remains the fallback.'
                     )
                 }
 
@@ -491,6 +498,7 @@ function Publish-BuildkiteAppRoleSecret {
             }
         }
 
+        $stage = 'Publish Buildkite Role ID'
         # Publish Role ID if it does not already exist.
 
         if (-not $existingRoleId) {
@@ -510,11 +518,12 @@ function Publish-BuildkiteAppRoleSecret {
         else {
 
             Write-Warning (
-                'Reusing existing Buildkite Role ID. ' +
-                'Its stored value cannot be verified through the API.'
+            'Reusing existing Buildkite Role ID. ' +
+                    'Its stored value cannot be verified through the API.'
             )
         }
 
+        $stage = 'Publish Buildkite SecretID'
         # Publish SecretID independently.
 
         $secretPublishAttempted = $true
@@ -547,15 +556,32 @@ function Publish-BuildkiteAppRoleSecret {
     }
     catch {
 
+        $failure = $_
+        $status = 'Unknown'
+        if ($failure.Exception -is [Microsoft.PowerShell.Commands.HttpResponseException]) {
+            $status = [int]$failure.Exception.Response.StatusCode
+        }
+        elseif ($failure.Exception.Message -match '\(HTTP (\d{3})\)') {
+            $status = $Matches[1]
+        }
+        $safeReason = ''
+        if ($failure.Exception.Message -match '^Vault AppRole (must require a SecretID|SecretID must have a finite TTL)\.$' -or
+                $failure.Exception.Message -eq 'Deployment AppRole must support reusable SecretIDs.') {
+            $safeReason = $failure.Exception.Message
+        }
+        Write-Warning "Credential publication failed at stage: $stage (HTTP $status)."
+        if ($safeReason) { Write-Warning $safeReason }
+        Write-Warning "Exception type: $($failure.Exception.GetType().FullName); line: $($failure.InvocationInfo.ScriptLineNumber)"
+
         # Revoke an unused SecretID only when publication
         # has definitely not been attempted.
 
         if (
-            -not $secretIdCreated -and
-            -not $secretPublishAttempted -and
-            -not [string]::IsNullOrWhiteSpace(
-                $secretIdAccessor
-            )
+        -not $secretIdCreated -and
+                -not $secretPublishAttempted -and
+                -not [string]::IsNullOrWhiteSpace(
+                        $secretIdAccessor
+                )
         ) {
             try {
 
@@ -565,8 +591,8 @@ function Publish-BuildkiteAppRoleSecret {
                     -Headers $vaultHeaders `
                     -ContentType 'application/json' `
                     -Body (@{
-                        secret_id_accessor = $secretIdAccessor
-                    } | ConvertTo-Json -Compress) `
+                    secret_id_accessor = $secretIdAccessor
+                } | ConvertTo-Json -Compress) `
                     -TimeoutSec 30 `
                     -MaximumRedirection 0 `
                     -ErrorAction Stop | Out-Null
@@ -576,31 +602,31 @@ function Publish-BuildkiteAppRoleSecret {
             catch {
 
                 Write-Warning (
-                    'Unable to revoke unused SecretID. ' +
-                    'SecretID TTL remains the fallback.'
+                'Unable to revoke unused SecretID. ' +
+                        'SecretID TTL remains the fallback.'
                 )
             }
         }
         elseif (
-            $secretPublishAttempted -and
-            -not $secretIdCreated
+        $secretPublishAttempted -and
+                -not $secretIdCreated
         ) {
 
             Write-Warning (
-                'Buildkite SecretID publication outcome is uncertain. ' +
-                'Inspect the existing secret before retrying.'
+            'Buildkite SecretID publication outcome is uncertain. ' +
+                    'Inspect the existing secret before retrying.'
             )
         }
 
         if ($roleIdCreated -and -not $secretIdCreated) {
 
             Write-Warning (
-                'Role ID was published but SecretID provisioning ' +
-                'did not complete. The Role ID has been retained.'
+            'Role ID was published but SecretID provisioning ' +
+                    'did not complete. The Role ID has been retained.'
             )
         }
 
-        throw 'Buildkite AppRole secret provisioning failed.'
+        throw "Buildkite AppRole secret provisioning failed at stage: $stage (HTTP $status)."
     }
     finally {
 
