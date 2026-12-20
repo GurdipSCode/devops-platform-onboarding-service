@@ -4,7 +4,7 @@
 param(
     [string]$ConfigurationRoot = (Join-Path $PSScriptRoot '../../.runtime/environment-config'),
 
-    [ValidateNotNullOrEmpty()]
+    [ValidatePattern('^[A-Za-z0-9_-]+$')]
     [string]$Queue = 'OpenTofu'
 )
 
@@ -35,18 +35,18 @@ if ($environments.Count -eq 0) {
 }
 
 $environmentOptions = @(
-foreach ($environment in $environments) {
-    $label = switch -CaseSensitive ($environment) {
-        'dev' { 'Development' }
-        'prd' { 'Production' }
-        default { throw "Unsupported environment: $environment" }
-    }
+    foreach ($environment in $environments) {
+        $label = switch -CaseSensitive ($environment) {
+            'dev' { 'Development' }
+            'prd' { 'Production' }
+            default { throw "Unsupported environment: $environment" }
+        }
 
-    [ordered]@{
-        label = $label
-        value = $environment
+        [ordered]@{
+            label = $label
+            value = $environment
+        }
     }
-}
 )
 
 # Encode PowerShell so the Windows Buildkite agent does not interpret
@@ -70,11 +70,11 @@ $ErrorActionPreference = 'Stop'
 '@
 
 $dryRunEncoded = [Convert]::ToBase64String(
-        [System.Text.Encoding]::Unicode.GetBytes($dryRunScript)
+    [System.Text.Encoding]::Unicode.GetBytes($dryRunScript)
 )
 
 $applyEncoded = [Convert]::ToBase64String(
-        [System.Text.Encoding]::Unicode.GetBytes($applyScript)
+    [System.Text.Encoding]::Unicode.GetBytes($applyScript)
 )
 
 $vaultEnvironment = [ordered]@{
@@ -136,6 +136,19 @@ $pipeline = [ordered]@{
             env = $vaultEnvironment
             secrets = $vaultSecrets
             command = "pwsh -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $applyEncoded"
+        }
+
+        [ordered]@{
+            label = ":key: Check provider credentials ($provider)"
+            key = 'check-provider-credentials'
+            branches = 'main'
+            depends_on = @('onboarding-apply')
+            agents = @{
+                queue = $Queue
+            }
+            env = $vaultEnvironment
+            secrets = $vaultSecrets
+            command = "pwsh -NoProfile -NonInteractive -File scripts/ci/check-provider-credentials.ps1 -OfferManualEntry -Queue $Queue"
         }
     )
 }
