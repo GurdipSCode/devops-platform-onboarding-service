@@ -1,4 +1,4 @@
-﻿#requires -Version 7.2
+#requires -Version 7.2
 
 Set-StrictMode -Version Latest
 
@@ -43,70 +43,64 @@ function Get-BuildkiteClusterSecret {
     )
 
     $ErrorActionPreference = 'Stop'
-
-    $page = 1
     $pageSize = 100
-
-    $path = (
-    "organizations/$Organisation/" +
-            "clusters/$ClusterId/secrets"
+    $path = "organizations/$Organisation/clusters/$ClusterId/secrets"
+    $matchingSecret = $null
+    $seenKeys = [System.Collections.Generic.HashSet[string]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase
     )
 
-    do {
-
+    # Do not treat a short page as proof that the requested key is absent.
+    # Some endpoints may return fewer records than the requested page size.
+    for ($page = 1; $page -le 1000; $page++) {
         $response = Invoke-BuildkiteApi `
             -Method GET `
             -Path "${path}?page=$page&per_page=$pageSize" `
             -Token $Token
 
-        # Invoke-RestMethod can emit the entire JSON array as one
-        # pipeline object. Enumerate both normal and wrapped arrays.
+        # Invoke-RestMethod can return a JSON array as a single pipeline object.
+        # Normalize both the direct array and an array wrapped by the API helper.
         $secrets = @(
-        foreach ($entry in $response) {
-            foreach ($secret in $entry) {
-                if ($null -eq $secret) {
-                    continue
-                }
+            foreach ($entry in $response) {
+                foreach ($secret in $entry) {
+                    if ($null -eq $secret) {
+                        continue
+                    }
 
-                # Never allow member enumeration on a collection
-                # to masquerade as a matching secret.
-                $keyProperty = $secret.PSObject.Properties['key']
-                if ($null -eq $keyProperty -or
+                    $keyProperty = $secret.PSObject.Properties['key']
+                    if ($null -eq $keyProperty -or
                         $keyProperty.Value -isnot [string] -or
                         [string]::IsNullOrWhiteSpace($keyProperty.Value)) {
-                    throw 'Unexpected Buildkite secret list response: expected individual secret metadata objects.'
+                        throw 'Unexpected Buildkite secret list response. Refusing to create secrets.'
+                    }
+
+                    $secret
                 }
-
-                $secret
             }
-        }
         )
 
-        $matchingSecrets = @(
+        if ($secrets.Count -eq 0) {
+            return $matchingSecret
+        }
+
         foreach ($secret in $secrets) {
-            if ($secret.key -ceq $SecretKey) {
-                $secret
+            # Repeated metadata indicates ambiguous results or a pagination
+            # problem. Fail closed rather than risk a duplicate creation.
+            if (-not $seenKeys.Add([string]$secret.key)) {
+                throw 'Duplicate Buildkite secret metadata or repeated page. Refusing to create secrets.'
+            }
+
+            if ([string]::Equals(
+                    [string]$secret.key,
+                    $SecretKey,
+                    [System.StringComparison]::OrdinalIgnoreCase
+                )) {
+                $matchingSecret = $secret
             }
         }
-        )
+    }
 
-        if ($matchingSecrets.Count -gt 1) {
-            throw "Buildkite returned duplicate secret metadata for $SecretKey."
-        }
-
-        if ($matchingSecrets.Count -eq 1) {
-            return $matchingSecrets[0]
-        }
-
-        $page++
-
-        if ($page -gt 1000) {
-            throw 'Buildkite secret pagination limit exceeded.'
-        }
-
-    } while ($secrets.Count -eq $pageSize)
-
-    return $null
+    throw 'Buildkite secret pagination limit exceeded. Refusing to create secrets.'
 }
 
 function ConvertFrom-BuildkiteManagedSecretPolicy {
@@ -337,8 +331,37 @@ function New-BuildkiteClusterSecret {
         [string]$Token
     )
 
-    if (-not $PSCmdlet.ShouldProcess("$Organisation/$ClusterId/$SecretKey", 'Create Buildkite cluster secret')) {
+    $ErrorActionPreference = 'Stop'
+
+    # Validate only against documented API constraints. Never print values.
+    if ($SecretKey -cnotmatch '^[A-Za-z][A-Za-z0-9_]{0,254}$' -or
+        $SecretKey -match '^(buildkite|bk)') {
+        throw 'Invalid Buildkite secret key.'
+    }
+
+    if ([string]::IsNullOrWhiteSpace($SecretValue) -or
+        [System.Text.Encoding]::UTF8.GetByteCount($SecretValue) -ge 8192) {
+        throw "Secret value is blank or exceeds the REST API limit: $SecretKey"
+    }
+
+    if ($null -eq (ConvertFrom-BuildkiteManagedSecretPolicy -Policy $AccessPolicy)) {
+        throw "Invalid managed access policy for secret: $SecretKey"
+    }
+
+    if (-not $PSCmdlet.ShouldProcess(
+            "$Organisation/$ClusterId/$SecretKey",
+            'Create Buildkite cluster secret'
+        )) {
         return
+    }
+
+    # Recheck immediately before POST: discovery and creation are not atomic.
+    # If another build created it, do NOT overwrite or assume its value.
+    $existing = Get-BuildkiteClusterSecret -Organisation $Organisation `
+        -ClusterId $ClusterId -SecretKey $SecretKey -Token $Token
+    if ($null -ne $existing) {
+        Write-Warning "Buildkite secret already exists: $SecretKey. Rerun onboarding to verify the existing pair."
+        throw "Refusing duplicate Buildkite secret creation: $SecretKey"
     }
 
     $payload = @{
@@ -347,26 +370,63 @@ function New-BuildkiteClusterSecret {
         description = $Description
         policy      = $AccessPolicy
     }
+    $result = $null
 
     try {
+        Write-Host "Creating Buildkite secret: $SecretKey"
 
         $result = Invoke-BuildkiteApi `
             -Method POST `
-            -Path (
-        "organizations/$Organisation/" +
-                "clusters/$ClusterId/secrets"
-        ) `
+            -Path "organizations/$Organisation/clusters/$ClusterId/secrets" `
             -Token $Token `
             -Body $payload
 
-        Write-Host "Created Buildkite secret: $SecretKey"
-
-        # Return metadata only.
-
-        return [pscustomobject]@{
-            Id  = $result.id
-            Key = $SecretKey
+        $id = [guid]::Empty
+        if ($null -eq $result -or
+            -not [guid]::TryParse([string]$result.id, [ref]$id) -or
+            $id -eq [guid]::Empty -or
+            -not [string]::Equals([string]$result.key, $SecretKey,
+                [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Buildkite creation response could not be verified: $SecretKey"
         }
+
+        Write-Host "Created Buildkite secret: $SecretKey"
+        # The API does not return the stored value.
+        return [pscustomobject]@{ Id = $id; Key = $SecretKey }
+    }
+    catch {
+        $failure = $_
+        $status = 'Unknown'
+        if ($failure.Exception -is [Microsoft.PowerShell.Commands.HttpResponseException]) {
+            $status = [string][int]$failure.Exception.Response.StatusCode
+        }
+        elseif ($failure.Exception.Message -match '\(HTTP (\d{3})\)') {
+            $status = $Matches[1]
+        }
+
+        if ($status -eq '422') {
+            Write-Warning "Buildkite rejected creation of secret: $SecretKey (HTTP 422)."
+
+            # A second lookup distinguishes a visible conflicting key from
+            # a different API validation failure. Never assume the posted
+            # SecretID was stored and never rotate a conflicting secret.
+            try {
+                $conflict = Get-BuildkiteClusterSecret -Organisation $Organisation `
+                    -ClusterId $ClusterId -SecretKey $SecretKey -Token $Token
+                if ($null -ne $conflict) {
+                    Write-Warning "The key already exists in this cluster: $SecretKey. Verify the existing pair before retrying."
+                }
+                else {
+                    Write-Warning "No matching key is visible. Check the Buildkite access policy and API validation response."
+                }
+            }
+            catch {
+                Write-Warning 'Unable to perform a read-only conflict check. Inspect the cluster secrets.'
+            }
+        }
+
+        # Suppress request/response bodies: a service could echo secret data.
+        throw "Buildkite secret creation failed: $SecretKey (HTTP $status)."
     }
     finally {
         $payload.Clear()
@@ -748,7 +808,7 @@ function Publish-BuildkiteAppRoleSecret {
             }
         }
 
-        $stage = 'Publish Buildkite Role ID'
+        $stage = "Publish Buildkite Role ID ($roleIdKey)"
         # Publish Role ID if it does not already exist.
 
         if (-not $existingRoleId) {
@@ -773,7 +833,7 @@ function Publish-BuildkiteAppRoleSecret {
             )
         }
 
-        $stage = 'Publish Buildkite SecretID'
+        $stage = "Publish Buildkite SecretID ($secretIdKey)"
         # Publish SecretID independently.
 
         $secretPublishAttempted = $true
