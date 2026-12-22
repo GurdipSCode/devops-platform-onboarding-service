@@ -34,7 +34,7 @@ function Get-BuildkiteManagementToken {
 
         $response = Invoke-RestMethod `
             -Method GET `
-            -Uri "$($Session.Address)/v1/kv/data/$SecretPath" `
+            -Uri "$($Session.Address.TrimEnd('/'))/v1/kv/data/$SecretPath" `
             -Headers $headers `
             -TimeoutSec 30 `
             -MaximumRedirection 0 `
@@ -68,7 +68,9 @@ function Invoke-BuildkiteApi {
 
         $Body = $null,
 
-        [switch]$Allow404
+        [switch]$Allow404,
+
+        [switch]$RequireObject
     )
 
     $ErrorActionPreference = 'Stop'
@@ -91,10 +93,18 @@ function Invoke-BuildkiteApi {
     }
 
     try {
-        Invoke-RestMethod @arguments
+        if ($RequireObject) {
+            $result = Invoke-RestMethod @arguments
+        }
+        else {
+            Invoke-RestMethod @arguments
+        }
     }
     catch {
-        $response = $_.Exception.Response
+        $response = $null
+        if ($_.Exception.PSObject.Properties['Response']) {
+            $response = $_.Exception.Response
+        }
 
         if ($Allow404 -and $null -ne $response -and [int]$response.StatusCode -eq 404) {
             return $null
@@ -121,6 +131,197 @@ function Invoke-BuildkiteApi {
         $arguments.Headers.Clear()
         $arguments.Clear()
         $Token = $null
+    }
+
+    # For pipeline lookups, a successful but malformed or empty response
+    # must not be confused with an explicit HTTP 404.
+    if ($RequireObject) {
+        if ($null -eq $result -or $result -isnot [pscustomobject]) {
+            throw "Buildkite API returned an unexpected response: $Method $Path (expected a JSON object)."
+        }
+        return $result
+    }
+}
+
+function Get-BuildkiteYamlVaultNamespace {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [AllowEmptyString()]
+        [string]$Configuration
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Configuration)) {
+        return
+    }
+
+    # Only inspect the top-level env mapping, not step-level variables,
+    # comments, or strings embedded inside a command.
+    $envFound = $false
+    $inEnv = $false
+    $indent = -1
+    $namespaceFound = $false
+    $namespaceValue = $null
+
+    $envKeyPattern = '^(?:env|"env"|''env'')\s*:\s*(?<rest>.*)$'
+    $namespaceKeyPattern = '^(?:VAULT_NAMESPACE|"VAULT_NAMESPACE"|''VAULT_NAMESPACE'')\s*:\s*(?<rest>.*)$'
+    $literalPattern = '^(?:"(?<value>[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*)"|''(?<value>[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*)''|(?<value>[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*))(?:[ \t]+#.*)?[ \t]*$'
+
+    foreach ($line in ($Configuration.TrimStart([char]0xFEFF) -split '\r?\n')) {
+        if ($line -match '^\s*(?:#.*)?$') {
+            continue
+        }
+
+        if ($line -cmatch $envKeyPattern) {
+            if ($envFound) {
+                throw 'Duplicate top-level env mappings in existing pipeline YAML.'
+            }
+            $envFound = $true
+            $inEnv = $true
+            $rest = $Matches['rest'].Trim()
+            if ($rest -eq '{}' -or $rest -match '^\{\s*\}\s*(?:#.*)?$') {
+                $inEnv = $false
+            }
+            elseif ($rest -and -not $rest.StartsWith('#')) {
+                # Do not guess at complex YAML (flow maps, anchors, aliases).
+                throw 'Existing pipeline has an unsupported top-level env format. Use a block-style env mapping for safe reconciliation.'
+            }
+            continue
+        }
+
+        if ($line -match '^\S') {
+            $inEnv = $false
+            continue
+        }
+
+        if (-not $inEnv) {
+            continue
+        }
+
+        if ($line -match '^(?<spaces> +)(?<content>\S.*)$') {
+            $lineIndent = $Matches['spaces'].Length
+            $content = $Matches['content']
+            if ($indent -eq -1) {
+                $indent = $lineIndent
+            }
+
+            if ($lineIndent -lt $indent) {
+                throw 'Unexpected indentation in existing pipeline env mapping.'
+            }
+
+            if ($lineIndent -ne $indent) {
+                continue
+            }
+
+            if ($content -cmatch $namespaceKeyPattern) {
+                if ($namespaceFound) {
+                    throw 'Duplicate VAULT_NAMESPACE entries in existing pipeline YAML.'
+                }
+                $namespaceFound = $true
+                $raw = $Matches['rest'].Trim()
+                if ($raw -cmatch $literalPattern) {
+                    $namespaceValue = $Matches['value']
+                }
+                else {
+                    throw 'VAULT_NAMESPACE in existing pipeline YAML is not a supported literal namespace.'
+                }
+            }
+            elseif ($content -match '^<<\s*:') {
+                throw 'Existing pipeline env uses YAML merge keys. Manual review is required.'
+            }
+        }
+    }
+
+    if ($namespaceFound) {
+        return $namespaceValue
+    }
+}
+
+function Assert-BuildkitePipelineNamespace {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Pipeline,
+        [Parameter(Mandatory)][string]$PipelineSlug,
+        [Parameter(Mandatory)][string]$ExpectedNamespace
+    )
+
+    # Buildkite exposes a pipeline-level env map as well as YAML
+    # configuration. Check both when they are available.
+    $apiNamespace = $null
+    $yamlNamespace = $null
+    $envProperty = $Pipeline.PSObject.Properties['env']
+
+    if ($envProperty -and $null -ne $envProperty.Value) {
+        $environment = $envProperty.Value
+        if ($environment -is [System.Collections.IDictionary]) {
+            if ($environment.Contains('VAULT_NAMESPACE')) {
+                $apiNamespace = [string]$environment['VAULT_NAMESPACE']
+                if ([string]::IsNullOrWhiteSpace($apiNamespace)) {
+                    throw "Pipeline $PipelineSlug has an empty VAULT_NAMESPACE in its API env."
+                }
+            }
+        }
+        else {
+            $namespaceProperty = $environment.PSObject.Properties['VAULT_NAMESPACE']
+            if ($namespaceProperty) {
+                $apiNamespace = [string]$namespaceProperty.Value
+                if ([string]::IsNullOrWhiteSpace($apiNamespace)) {
+                    throw "Pipeline $PipelineSlug has an empty VAULT_NAMESPACE in its API env."
+                }
+            }
+        }
+    }
+
+    $configurationProperty = $Pipeline.PSObject.Properties['configuration']
+    if ($configurationProperty) {
+        $yamlNamespace = Get-BuildkiteYamlVaultNamespace -Configuration ([string]$configurationProperty.Value)
+    }
+
+    if ($apiNamespace -and $yamlNamespace -and $apiNamespace -cne $yamlNamespace) {
+        throw "Pipeline $PipelineSlug has conflicting Vault namespaces in API env and YAML. Refusing further reconciliation."
+    }
+
+    $resolvedNamespace = if ($apiNamespace) { $apiNamespace } else { $yamlNamespace }
+
+    if (-not $resolvedNamespace) {
+        throw (
+        "Pipeline $PipelineSlug exists, but VAULT_NAMESPACE is missing from both the API env and the top-level YAML env. " +
+                "Set VAULT_NAMESPACE to the verified environment in Buildkite Settings > Steps before retrying. " +
+                "Expected for this onboarding: $ExpectedNamespace. Refusing further reconciliation."
+        )
+    }
+
+    if ($resolvedNamespace -cne $ExpectedNamespace) {
+        throw "Pipeline $PipelineSlug targets a different Vault namespace. Expected: $ExpectedNamespace. Refusing to switch environments."
+    }
+
+    Write-Host "[OK] Vault namespace verified: $ExpectedNamespace"
+}
+
+function Assert-BuildkitePipelineIdentity {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]$Pipeline,
+        [Parameter(Mandatory)][string]$PipelineSlug,
+        [Parameter(Mandatory)][guid]$ClusterId
+    )
+
+    $slugProperty = $Pipeline.PSObject.Properties['slug']
+    $idProperty = $Pipeline.PSObject.Properties['id']
+    $clusterProperty = $Pipeline.PSObject.Properties['cluster_id']
+    $archivedProperty = $Pipeline.PSObject.Properties['archived_at']
+
+    if (-not $slugProperty -or [string]$slugProperty.Value -cne $PipelineSlug -or
+            -not $idProperty -or [string]::IsNullOrWhiteSpace([string]$idProperty.Value)) {
+        throw "Buildkite did not confirm the expected pipeline identity ($PipelineSlug). Refusing to continue."
+    }
+
+    if (-not $clusterProperty -or [string]$clusterProperty.Value -ne $ClusterId.ToString()) {
+        throw "Pipeline $PipelineSlug has an unexpected or unverifiable cluster. Cluster migration requires manual review."
+    }
+
+    if ($archivedProperty -and $archivedProperty.Value) {
+        throw "Pipeline $PipelineSlug is archived. Review it under Archived Pipelines in Buildkite before retrying."
     }
 }
 
@@ -166,6 +367,9 @@ function Initialize-BuildkitePipeline {
     $ErrorActionPreference = 'Stop'
 
     $ParentNamespace = $ParentNamespace.Trim('/')
+    if ($ParentNamespace -cnotmatch '^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$') {
+        throw 'ParentNamespace must be a literal Vault namespace path.'
+    }
     $namespace = "$ParentNamespace/$Provider/$Environment"
     $authNamespace = $Session.Namespace.Trim('/')
 
@@ -216,6 +420,7 @@ function Initialize-BuildkitePipeline {
 
         if (-not [Uri]::TryCreate($vaultAddress, [UriKind]::Absolute, [ref]$parsedUri) -or
                 $parsedUri.Scheme -notin @('http', 'https') -or
+                -not $parsedUri.Host -or
                 $parsedUri.UserInfo -or
                 $parsedUri.Query -or
                 $parsedUri.Fragment) {
@@ -248,7 +453,6 @@ steps:
 "@
 
         # Define desired pipeline configuration.
-
         $desired = @{
         name                 = $pipelineName
         repository           = $Repository
@@ -262,24 +466,32 @@ steps:
     $collectionPath = "organizations/$Organisation/pipelines"
     $pipelinePath = "$collectionPath/$pipelineSlug"
 
-    # Discover existing pipeline.
+    Write-Host "[INFO] Checking Buildkite pipeline: $Organisation/$pipelineSlug"
 
-    $existing = Invoke-BuildkiteApi -Method GET -Path $pipelinePath -Token $token -Allow404
+    $existing = Invoke-BuildkiteApi -Method GET -Path $pipelinePath -Token $token -Allow404 -RequireObject
 
-    # Create pipeline if it does not exist.
-
+    # A missing pipeline is created before existing-pipeline guards.
+    # Authentication/authorization/API errors are never treated as absence.
     if ($null -eq $existing) {
+        Write-Host "[INFO] Pipeline not found by API: $pipelineSlug"
+
         if (-not $PSCmdlet.ShouldProcess($pipelineSlug, 'Create Buildkite deployment pipeline')) {
             return
         }
 
-        $pipeline = Invoke-BuildkiteApi -Method POST -Path $collectionPath -Token $token -Body $desired
+        $createBody = $desired.Clone()
+        $createBody['slug'] = $pipelineSlug
 
-        Write-Host "Created pipeline: $pipelineSlug"
+        $pipeline = Invoke-BuildkiteApi -Method POST -Path $collectionPath -Token $token -Body $createBody
+
+        Assert-BuildkitePipelineIdentity -Pipeline $pipeline -PipelineSlug $pipelineSlug -ClusterId $ClusterId
+        Assert-BuildkitePipelineNamespace -Pipeline $pipeline -PipelineSlug $pipelineSlug -ExpectedNamespace $namespace
+
+        Write-Host "[OK] Created pipeline: $pipelineSlug"
 
         return [pscustomobject]@{
             Organisation = $Organisation
-            PipelineSlug = $pipeline.slug
+            PipelineSlug = $pipelineSlug
             PipelineId   = $pipeline.id
             ClusterId    = $ClusterId.ToString()
             Queue        = $Queue
@@ -291,31 +503,11 @@ steps:
         }
     }
 
-    # Validate existing cluster association.
+    Assert-BuildkitePipelineIdentity -Pipeline $existing -PipelineSlug $pipelineSlug -ClusterId $ClusterId
+    Write-Host "[INFO] Existing pipeline found: $pipelineSlug (ID: $($existing.id))"
 
-    $clusterProperty = $existing.PSObject.Properties['cluster_id']
-
-    if (-not $clusterProperty) {
-        throw 'Unable to verify existing pipeline cluster. Manual review is required.'
-    }
-
-    if ([string]$clusterProperty.Value -ne $ClusterId.ToString()) {
-        throw (
-        "Pipeline $pipelineSlug belongs to another cluster. " +
-                'Cluster migration requires manual review.'
-        )
-    }
-
-    # A provider-level pipeline must not silently switch environments.
-    $configurationProperty = $existing.PSObject.Properties['configuration']
-    $expectedNamespaceLine = "VAULT_NAMESPACE: '$namespaceYaml'"
-
-    if (-not $configurationProperty -or
-            ([string]$configurationProperty.Value -split '\r?\n' | ForEach-Object { $_.Trim() }) -cnotcontains $expectedNamespaceLine) {
-        throw "Cannot verify Vault namespace for pipeline $pipelineSlug. Manual review is required before updating a shared provider pipeline."
-    }
-
-    # Compare existing and desired configuration.
+    # Keep the environment isolation safeguard for a provider-level slug.
+    Assert-BuildkitePipelineNamespace -Pipeline $existing -PipelineSlug $pipelineSlug -ExpectedNamespace $namespace
 
     $changes = @{}
 
@@ -325,7 +517,6 @@ steps:
         }
 
         $property = $existing.PSObject.Properties[$key]
-
         if (-not $property) {
             $changes[$key] = $desired[$key]
             continue
@@ -344,30 +535,37 @@ steps:
         }
     }
 
+    # Preserve the exact provider slug even if the pipeline name changes.
+    if ($changes.ContainsKey('name')) {
+        $changes['slug'] = $pipelineSlug
+    }
+
     $updated = $false
 
-    # Reconcile pipeline configuration.
-
     if ($changes.Count -gt 0) {
-        Write-Host "Pipeline configuration changes detected: $pipelineSlug"
+        Write-Host "[INFO] Pipeline configuration changes detected: $pipelineSlug"
 
         foreach ($key in ($changes.Keys | Sort-Object)) {
             Write-Host " - $key"
         }
 
         if ($PSCmdlet.ShouldProcess($pipelineSlug, 'Update Buildkite deployment pipeline')) {
-            Invoke-BuildkiteApi -Method PATCH -Path $pipelinePath -Token $token -Body $changes | Out-Null
+            $null = Invoke-BuildkiteApi -Method PATCH -Path $pipelinePath -Token $token -Body $changes
+
+            $verified = Invoke-BuildkiteApi -Method GET -Path $pipelinePath -Token $token -RequireObject
+            Assert-BuildkitePipelineIdentity -Pipeline $verified -PipelineSlug $pipelineSlug -ClusterId $ClusterId
+            Assert-BuildkitePipelineNamespace -Pipeline $verified -PipelineSlug $pipelineSlug -ExpectedNamespace $namespace
+            if ([string]$verified.id -cne [string]$existing.id) {
+                throw 'Pipeline identity changed during reconciliation. Manual review is required.'
+            }
 
             $updated = $true
-
-            Write-Host "Updated pipeline: $pipelineSlug"
+            Write-Host "[OK] Updated pipeline: $pipelineSlug"
         }
     }
     else {
-        Write-Host "Pipeline already compliant: $pipelineSlug"
+        Write-Host "[OK] Pipeline already compliant: $pipelineSlug"
     }
-
-    # Return non-sensitive metadata.
 
     return [pscustomobject]@{
         Organisation = $Organisation
